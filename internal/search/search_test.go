@@ -279,6 +279,7 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 	const writers, readers, rounds, keys = 4, 4, 300, 20
 	ix := newTestIndex(t)
 	ix.flushBytes, ix.flushAt = 8<<10, 8<<10
+	ix.startMerging()
 	q, err := ParseQuery([]byte(`{"bool":{"must":{"match":{"title":"shared"}},"filter":{"range":{"price":{"gte":0}}}}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -323,7 +324,11 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 	if got := searchFor(t, ix, `{"bool":{}}`).Total; got != len(ix.ids) {
 		t.Errorf("total = %d, want %d", got, len(ix.ids))
 	}
-	if len(ix.frozen) == 0 {
-		t.Error("test never flushed a segment")
+	if _, err := ix.ForceMerge(); err != nil {
+		t.Fatal(err)
 	}
+	if ix.manifest.Next < 20 {
+		t.Errorf("only %d files were created, expected many flushes and merges", ix.manifest.Next)
+	}
+	checkIDs(t, ix)
 }

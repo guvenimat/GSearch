@@ -35,12 +35,14 @@ func New(engine *search.Engine) http.Handler {
 	mux.HandleFunc("DELETE /{index}/_doc/{id}", s.deleteDoc)
 	mux.HandleFunc("POST /{index}/_bulk", s.bulk)
 	mux.HandleFunc("POST /{index}/_search", s.search)
+	mux.HandleFunc("POST /{index}/_forcemerge", s.forceMerge)
 	for path, allow := range map[string]string{
-		"/{index}":           "PUT",
-		"/{index}/_doc":      "POST",
-		"/{index}/_doc/{id}": "GET, PUT, DELETE",
-		"/{index}/_bulk":     "POST",
-		"/{index}/_search":   "POST",
+		"/{index}":             "PUT",
+		"/{index}/_doc":        "POST",
+		"/{index}/_doc/{id}":   "GET, PUT, DELETE",
+		"/{index}/_bulk":       "POST",
+		"/{index}/_search":     "POST",
+		"/{index}/_forcemerge": "POST",
 	} {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("Allow", allow)
@@ -254,6 +256,20 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		"took": time.Since(start).Milliseconds(),
 		"hits": object{"total": result.Total, "max_score": result.MaxScore, "hits": hits},
 	})
+}
+
+func (s *server) forceMerge(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	ix, ok := s.index(w, r)
+	if !ok {
+		return
+	}
+	segments, err := ix.ForceMerge()
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, object{"took": time.Since(start).Milliseconds(), "segments": segments})
 }
 
 func (s *server) index(w http.ResponseWriter, r *http.Request) (*search.Index, bool) {

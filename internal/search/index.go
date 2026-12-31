@@ -2,6 +2,7 @@ package search
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
@@ -36,6 +37,11 @@ type Index struct {
 	dir        string
 	mapping    map[string]FieldType
 	flushBytes int64
+
+	ctx     context.Context
+	cancel  context.CancelFunc
+	wake    chan struct{}
+	mergeMu sync.Mutex
 
 	writeMu  sync.Mutex
 	manifest manifest
@@ -117,7 +123,9 @@ func openIndex(dir string, flushBytes int64) (*Index, error) {
 		manifest:   m,
 		active:     newSegment(m.Mapping),
 		ids:        map[string]location{},
+		wake:       make(chan struct{}, 1),
 	}
+	ix.ctx, ix.cancel = context.WithCancel(context.Background())
 	for _, entry := range m.Segments {
 		data, err := os.ReadFile(filepath.Join(dir, entry.File))
 		if err != nil {
@@ -128,6 +136,7 @@ func openIndex(dir string, flushBytes int64) (*Index, error) {
 			return nil, fmt.Errorf("%s: %w", entry.File, err)
 		}
 		s.file = entry.File
+		s.size = int64(len(data))
 		s.applyDeadBits(entry.Dead)
 		for doc := range s.docs {
 			if s.live(uint32(doc)) {
@@ -228,6 +237,7 @@ func (ix *Index) Delete(id string) error {
 }
 
 func (ix *Index) close() error {
+	ix.stopMerging()
 	ix.writeMu.Lock()
 	defer ix.writeMu.Unlock()
 	var err error
@@ -280,7 +290,8 @@ func (ix *Index) drop(id string) bool {
 		}
 		at.segment.remove(at.doc, values)
 	} else {
-		at.segment.markDead(at.doc)
+		at.segment.kill(at.doc)
+		ix.wakeMerger()
 	}
 	delete(ix.ids, id)
 	return true
@@ -298,17 +309,16 @@ func (ix *Index) flushIfFull() {
 
 func (ix *Index) flush() error {
 	next := ix.manifest
-	next.Segments = nil
-	for _, s := range ix.frozen {
-		next.Segments = append(next.Segments, segmentEntry{File: s.file, Dead: s.deadBits()})
-	}
+	next.Segments = segmentEntries(ix.frozen)
 	frozen := ix.frozen
 	if ix.active.liveCount() > 0 {
 		file := next.nextFile("seg")
-		if err := replaceFile(filepath.Join(ix.dir, file), encodeSegment(ix.active)); err != nil {
+		data := encodeSegment(ix.active)
+		if err := replaceFile(filepath.Join(ix.dir, file), data); err != nil {
 			return err
 		}
 		ix.active.file = file
+		ix.active.size = int64(len(data))
 		next.Segments = append(next.Segments, segmentEntry{File: file})
 		frozen = append(slices.Clone(frozen), ix.active)
 	}
@@ -317,13 +327,8 @@ func (ix *Index) flush() error {
 	if err != nil {
 		return err
 	}
-	if err := errors.Join(syncDir(ix.dir), writeManifest(ix.dir, next)); err != nil {
+	if err := ix.commitManifest(next); err != nil {
 		w.file.Close()
-		return err
-	}
-	if err := syncDir(ix.dir); err != nil {
-		w.file.Close()
-		ix.fail("sync directory", err)
 		return err
 	}
 
@@ -335,6 +340,7 @@ func (ix *Index) flush() error {
 	ix.mu.Unlock()
 	old.file.Close()
 	removeFile(filepath.Join(ix.dir, oldFile))
+	ix.wakeMerger()
 	return nil
 }
 
