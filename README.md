@@ -2,7 +2,7 @@
 
 A small single-node, Elasticsearch-style search engine written in Go with only the standard library. The inverted index, BM25 ranking and query execution are implemented from scratch.
 
-Current state: stage 2. Writes go to a write-ahead log, indexes are flushed to immutable segment files, and a crashed server recovers on restart.
+Current state: stage 3. Writes go to a write-ahead log, indexes are flushed to immutable segment files that are merged in the background, and a crashed server recovers on restart.
 
 ## Setup
 
@@ -24,6 +24,7 @@ The server listens on `127.0.0.1:9200`. Data is kept in `data` under the current
 - `GET /{index}/_doc/{id}`, `DELETE /{index}/_doc/{id}`
 - `POST /{index}/_bulk`: NDJSON, `index` actions only, one result per item
 - `POST /{index}/_search`: `match`, `term`, `range`, `bool`, with `from` and `size`
+- `POST /{index}/_forcemerge`: merge everything into one segment and wait for it
 
 ## Examples for Windows cmd
 
@@ -82,6 +83,12 @@ Paging:
 curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"match\":{\"title\":\"red\"}},\"from\":1,\"size\":1}"
 ```
 
+Merge all segments and drop deleted documents from disk:
+
+```bat
+curl -s -X POST http://127.0.0.1:9200/products/_forcemerge
+```
+
 Errors carry an HTTP status and a JSON reason:
 
 ```bat
@@ -98,6 +105,8 @@ Each index has its own directory:
 
 When the WAL reaches 16 MB, or on a clean shutdown, the in-memory part becomes a new segment and a new WAL starts. Searches keep running during the disk writes. On startup the segments are loaded into memory and the WAL is replayed; an incomplete record at its end is cut off. A segment with a wrong checksum stops the server from starting instead of returning wrong results.
 
+Segments are merged in the background, one merge at a time per index. Four segments of similar size become one, and a segment with more than 30% deleted documents is rewritten on its own. Searches and writes continue while the new file is built; documents deleted in the meantime are marked in the new segment before it goes live. A crash during a merge leaves the old segments in use.
+
 If a WAL write fails, the index becomes read-only and writes return 503 until the server is restarted.
 
 ## Behavior and limits
@@ -108,8 +117,8 @@ If a WAL write fails, the index becomes read-only and writes return 503 until th
 - `from + size` is limited to 10,000, a search body to 1 MB and any other body to 32 MB.
 - Lowercasing is language-neutral: Turkish `I` becomes `i`, not `ı`. There is no stemming or Unicode normalization.
 - Numbers are 64-bit floats, so integers above 2^53 lose precision in the index (the stored source is unchanged).
-- Documents deleted or replaced after their segment was flushed never show up in results, but they still count in BM25 statistics and take disk space until segment merging exists (stage 3).
-- The whole index is held in memory. Segments are not merged yet, so their number grows with the amount of written data.
+- Documents deleted or replaced after their segment was flushed never show up in results, but they still count in BM25 statistics and take disk space until their segment is merged. Scores can therefore change slightly after a merge.
+- The whole index is held in memory. A merge temporarily needs extra memory for the segments it combines.
 - A bulk request is not atomic: after a crash, part of an unacknowledged request may be present.
 
 ## Tests
@@ -129,6 +138,6 @@ docker run --rm --memory 3g -v "%cd%:/src:ro" -w /src golang:1.26 go test -race 
 
 1. In-memory index and HTTP API (done)
 2. WAL, immutable segment files and crash recovery (done)
-3. Background segment merging
+3. Background segment merging (done)
 4. Doc values and aggregations
 5. Sharding on one machine and parallel search

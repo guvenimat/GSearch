@@ -47,6 +47,7 @@ func open(dir string, flushBytes int64) (*Engine, error) {
 	e := &Engine{dir: dir, lock: lock, flushBytes: flushBytes, indexes: map[string]*Index{}}
 	if err := e.load(); err != nil {
 		for _, ix := range e.indexes {
+			ix.stopMerging()
 			ix.wal.file.Close()
 		}
 		lock.Close()
@@ -75,6 +76,7 @@ func (e *Engine) load() error {
 		}
 		e.indexes[name] = ix
 		log.Printf("opened index %q: %d documents, %d segments", name, len(ix.ids), len(ix.frozen))
+		ix.startMerging()
 	}
 	return nil
 }
@@ -110,6 +112,7 @@ func (e *Engine) CreateIndex(name string, mapping map[string]FieldType) error {
 		return err
 	}
 	e.indexes[name] = ix
+	ix.startMerging()
 	return nil
 }
 

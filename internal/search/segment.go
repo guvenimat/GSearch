@@ -32,6 +32,8 @@ type document struct {
 
 type segment struct {
 	file   string
+	size   int64
+	dead   int
 	fields map[string]*field
 	docs   []document
 }
@@ -77,14 +79,15 @@ func (s *segment) deadBits() []byte {
 
 func (s *segment) applyDeadBits(bits []byte) {
 	for doc := range s.docs {
-		if doc/8 < len(bits) && bits[doc/8]&(1<<(doc%8)) != 0 {
-			s.markDead(uint32(doc))
+		if doc/8 < len(bits) && bits[doc/8]&(1<<(doc%8)) != 0 && s.live(uint32(doc)) {
+			s.kill(uint32(doc))
 		}
 	}
 }
 
-func (s *segment) markDead(doc uint32) {
+func (s *segment) kill(doc uint32) {
 	s.docs[doc] = document{}
+	s.dead++
 }
 
 func (s *segment) add(id string, source json.RawMessage, values []fieldValue) uint32 {
@@ -140,5 +143,5 @@ func (s *segment) remove(doc uint32, values []fieldValue) {
 			f.lengths[doc] = 0
 		}
 	}
-	s.markDead(doc)
+	s.docs[doc] = document{}
 }

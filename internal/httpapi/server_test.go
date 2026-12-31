@@ -110,6 +110,20 @@ func TestSearchResponseAndPaging(t *testing.T) {
 	}
 }
 
+func TestForceMerge(t *testing.T) {
+	h := newServer(t)
+	call(t, h, "PUT", "/products/_doc/1", `{"title":"red hat"}`, 201)
+	if got := call(t, h, "POST", "/products/_forcemerge", "", 200)["segments"]; got != 1.0 {
+		t.Errorf("segments = %v, want 1", got)
+	}
+	call(t, h, "DELETE", "/products/_doc/1", "", 200)
+	if got := call(t, h, "POST", "/products/_forcemerge", "", 200)["segments"]; got != 0.0 {
+		t.Errorf("segments = %v, want 0", got)
+	}
+	call(t, h, "GET", "/products/_forcemerge", "", 405)
+	call(t, h, "POST", "/nope/_forcemerge", "", 404)
+}
+
 func TestErrors(t *testing.T) {
 	h := newServer(t)
 	cases := []struct {

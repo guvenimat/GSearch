@@ -341,7 +341,7 @@ func TestKilledProcessKeepsAcknowledgedWrites(t *testing.T) {
 	}
 	dir := filepath.Join(t.TempDir(), "data")
 	acknowledged := map[string]string{}
-	flushed := false
+	merged := false
 	for round := range 5 {
 		child := exec.Command(os.Args[0], "-test.run=^TestKilledProcessKeepsAcknowledgedWrites$")
 		child.Env = append(os.Environ(), crashDirEnv+"="+dir, fmt.Sprintf("GSEARCH_CRASH_TEST_ROUND=%d", round))
@@ -374,7 +374,10 @@ func TestKilledProcessKeepsAcknowledgedWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		flushed = flushed || len(ix.frozen) > 0
+		ix.stopMerging()
+		for _, s := range ix.frozen {
+			merged = merged || len(s.docs) > 60
+		}
 		got := contents(ix)
 		unacknowledgedDeletes := 0
 		for id, want := range acknowledged {
@@ -397,8 +400,8 @@ func TestKilledProcessKeepsAcknowledgedWrites(t *testing.T) {
 		ix.wal.file.Close()
 		e.lock.Close()
 	}
-	if !flushed {
-		t.Error("no segment was flushed before the kills")
+	if !merged {
+		t.Error("no segments were merged between the kills")
 	}
 }
 
