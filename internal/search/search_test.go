@@ -12,7 +12,7 @@ import (
 	"testing"
 )
 
-var testMapping = map[string]FieldType{"title": Text, "brand": Keyword, "price": Number}
+var testMapping = Mapping{"title": {Type: Text}, "brand": {Type: Keyword}, "price": {Type: Number}}
 
 func newTestIndex(t *testing.T, docs ...string) *shard {
 	t.Helper()
@@ -309,7 +309,7 @@ func TestEngineCreateIndex(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer e.Close()
-	mapping := map[string]FieldType{"title": Text}
+	mapping := Mapping{"title": {Type: Text}}
 	if err := e.CreateIndex("books", mapping, 1); err != nil {
 		t.Fatal(err)
 	}
@@ -319,7 +319,7 @@ func TestEngineCreateIndex(t *testing.T) {
 	if err := e.CreateIndex("../Books", mapping, 1); !errors.Is(err, ErrInvalid) {
 		t.Errorf("bad name: err = %v", err)
 	}
-	if err := e.CreateIndex("other", map[string]FieldType{"title": "date"}, 1); !errors.Is(err, ErrInvalid) {
+	if err := e.CreateIndex("other", Mapping{"title": {Type: "date"}}, 1); !errors.Is(err, ErrInvalid) {
 		t.Errorf("bad type: err = %v", err)
 	}
 	if _, err := e.Index("missing"); !errors.Is(err, ErrIndexNotFound) {

@@ -21,7 +21,7 @@ const (
 )
 
 type Index struct {
-	mapping map[string]FieldType
+	mapping Mapping
 	shards  []*shard
 	limits  limits
 }
@@ -57,7 +57,7 @@ func parallel(n int, task func(i int) error) []error {
 	return errs
 }
 
-func createIndex(dir string, mapping map[string]FieldType, shards int, flushBytes int64, limits limits) (*Index, error) {
+func createIndex(dir string, mapping Mapping, shards int, flushBytes int64, limits limits) (*Index, error) {
 	if err := validateMapping(mapping); err != nil {
 		return nil, err
 	}

@@ -78,11 +78,11 @@ func (ix *Index) checkSort(keys []SortKey) error {
 		if key.Field == scoreField {
 			continue
 		}
-		typ, ok := ix.mapping[key.Field]
+		mapped, ok := ix.mapping[key.Field]
 		if !ok {
 			return fmt.Errorf("%w: sort field %q is not in the mapping", ErrInvalid, key.Field)
 		}
-		if typ == Text {
+		if mapped.Type == Text {
 			return fmt.Errorf("%w: cannot sort on text field %q, use a keyword or number field", ErrInvalid, key.Field)
 		}
 	}

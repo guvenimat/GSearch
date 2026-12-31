@@ -42,10 +42,10 @@ type fieldValue struct {
 	number float64
 }
 
-func newSegment(mapping map[string]FieldType) *segment {
+func newSegment(mapping Mapping) *segment {
 	s := &segment{fields: map[string]*field{}}
-	for name, typ := range mapping {
-		s.fields[name] = newField(typ)
+	for name, f := range mapping {
+		s.fields[name] = newField(f.Type)
 	}
 	return s
 }

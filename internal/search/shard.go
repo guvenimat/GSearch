@@ -13,14 +13,6 @@ import (
 	"sync"
 )
 
-type FieldType string
-
-const (
-	Text    FieldType = "text"
-	Keyword FieldType = "keyword"
-	Number  FieldType = "number"
-)
-
 const (
 	maxIDLength       = 512
 	defaultFlushBytes = 16 << 20
@@ -32,9 +24,8 @@ type location struct {
 }
 
 type shard struct {
-	analyzer   Analyzer
 	dir        string
-	mapping    map[string]FieldType
+	mapping    Mapping
 	flushBytes int64
 
 	ctx        context.Context
@@ -66,28 +57,11 @@ type PutResult struct {
 	Err     error
 }
 
-func validateMapping(mapping map[string]FieldType) error {
-	if len(mapping) == 0 {
-		return fmt.Errorf("%w: mapping must define at least one field", ErrInvalid)
-	}
-	for name, typ := range mapping {
-		if name == "" {
-			return fmt.Errorf("%w: field name must not be empty", ErrInvalid)
-		}
-		switch typ {
-		case Text, Keyword, Number:
-		default:
-			return fmt.Errorf("%w: field %q has unknown type %q, expected text, keyword or number", ErrInvalid, name, typ)
-		}
-	}
-	return nil
-}
-
-func createShard(dir string, mapping map[string]FieldType) error {
+func createShard(dir string, mapping Mapping) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	m := manifest{Version: manifestVersion, Mapping: mapping}
+	m := manifest{Version: manifestVersion, Mapping: storedMapping(mapping)}
 	m.WAL = m.nextFile("wal")
 	w, err := createWAL(filepath.Join(dir, m.WAL))
 	if err != nil {
@@ -105,13 +79,12 @@ func openShard(dir string, flushBytes int64) (*shard, error) {
 		return nil, err
 	}
 	sh := &shard{
-		analyzer:   StandardAnalyzer{},
 		dir:        dir,
-		mapping:    m.Mapping,
+		mapping:    Mapping(m.Mapping),
 		flushBytes: flushBytes,
 		flushAt:    flushBytes,
 		manifest:   m,
-		active:     newSegment(m.Mapping),
+		active:     newSegment(Mapping(m.Mapping)),
 		ids:        map[string]location{},
 		wake:       make(chan struct{}, 1),
 	}
@@ -372,7 +345,7 @@ func (sh *shard) parse(source []byte) ([]fieldValue, error) {
 	}
 	values := make([]fieldValue, 0, len(raw))
 	for name, value := range raw {
-		typ, ok := sh.mapping[name]
+		mapped, ok := sh.mapping[name]
 		if !ok {
 			return nil, fmt.Errorf("%w: field %q is not in the mapping", ErrInvalid, name)
 		}
@@ -380,7 +353,7 @@ func (sh *shard) parse(source []byte) ([]fieldValue, error) {
 			continue
 		}
 		fv := fieldValue{name: name}
-		if typ == Number {
+		if mapped.Type == Number {
 			n, ok := value.(float64)
 			if !ok {
 				return nil, fmt.Errorf("%w: field %q expects a number", ErrInvalid, name)
@@ -391,10 +364,10 @@ func (sh *shard) parse(source []byte) ([]fieldValue, error) {
 			if !ok {
 				return nil, fmt.Errorf("%w: field %q expects a string", ErrInvalid, name)
 			}
-			if typ == Keyword {
+			if mapped.Type == Keyword {
 				fv.terms = []string{s}
 			} else {
-				tokens := sh.analyzer.Analyze(s)
+				tokens := mapped.analyzer().Analyze(s)
 				fv.terms = make([]string, len(tokens))
 				for i, token := range tokens {
 					fv.terms[i] = token.Term

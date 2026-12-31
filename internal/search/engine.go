@@ -38,7 +38,7 @@ type IndexInfo struct {
 	Name    string
 	Docs    int
 	Shards  int
-	Mapping map[string]FieldType
+	Mapping Mapping
 }
 
 func Open(dir string) (*Engine, error) {
@@ -107,7 +107,7 @@ func (e *Engine) Close() error {
 	return errors.Join(err, e.lock.Close())
 }
 
-func (e *Engine) CreateIndex(name string, mapping map[string]FieldType, shards int) error {
+func (e *Engine) CreateIndex(name string, mapping Mapping, shards int) error {
 	if !indexName.MatchString(name) {
 		return fmt.Errorf("%w: index name %q must match %s", ErrInvalid, name, indexName)
 	}

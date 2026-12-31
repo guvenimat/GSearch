@@ -160,12 +160,12 @@ func (ix *Index) checkAggregations(aggs map[string]Aggregation) error {
 		default:
 			return fmt.Errorf("%w: aggregation %q is empty", ErrInvalid, name)
 		}
-		typ, ok := ix.mapping[field]
+		mapped, ok := ix.mapping[field]
 		if !ok {
 			return fmt.Errorf("%w: aggregation %q: field %q is not in the mapping", ErrInvalid, name, field)
 		}
-		if typ != want {
-			return fmt.Errorf("%w: aggregation %q needs a %s field, %q is %s", ErrInvalid, name, want, field, typ)
+		if mapped.Type != want {
+			return fmt.Errorf("%w: aggregation %q needs a %s field, %q is %s", ErrInvalid, name, want, field, mapped.Type)
 		}
 		if err := ix.checkAggregations(a.Aggs); err != nil {
 			return err

@@ -13,18 +13,19 @@ import (
 )
 
 const (
-	manifestFile    = "manifest.json"
-	manifestVersion = 1
+	manifestFile       = "manifest.json"
+	manifestVersion    = 2
+	oldManifestVersion = 1
 )
 
 var storageFile = regexp.MustCompile(`^(\d{6,}\.(seg|wal)|\d{6,}\.seg\.tmp|manifest\.json\.tmp)$`)
 
 type manifest struct {
-	Version  int                  `json:"version"`
-	Next     int                  `json:"next"`
-	Mapping  map[string]FieldType `json:"mapping"`
-	Segments []segmentEntry       `json:"segments"`
-	WAL      string               `json:"wal"`
+	Version  int            `json:"version"`
+	Next     int            `json:"next"`
+	Mapping  storedMapping  `json:"mapping"`
+	Segments []segmentEntry `json:"segments"`
+	WAL      string         `json:"wal"`
 }
 
 type segmentEntry struct {
@@ -45,6 +46,9 @@ func readManifest(dir string) (manifest, error) {
 	}
 	if err := json.Unmarshal(data, &m); err != nil {
 		return m, fmt.Errorf("%w: manifest: %v", errCorrupt, err)
+	}
+	if m.Version == oldManifestVersion {
+		m.Version = manifestVersion
 	}
 	if m.Version != manifestVersion {
 		return m, fmt.Errorf("unsupported manifest version %d", m.Version)

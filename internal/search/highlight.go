@@ -72,12 +72,12 @@ func (ix *Index) checkHighlight(h *Highlight) error {
 		return nil
 	}
 	for _, name := range h.Fields {
-		typ, ok := ix.mapping[name]
+		mapped, ok := ix.mapping[name]
 		if !ok {
 			return fmt.Errorf("%w: field %q is not in the mapping", ErrInvalid, name)
 		}
-		if typ != Text {
-			return fmt.Errorf("%w: highlight needs a text field, %q is %s", ErrInvalid, name, typ)
+		if mapped.Type != Text {
+			return fmt.Errorf("%w: highlight needs a text field, %q is %s", ErrInvalid, name, mapped.Type)
 		}
 	}
 	return nil
@@ -86,7 +86,7 @@ func (ix *Index) checkHighlight(h *Highlight) error {
 func (ix *Index) highlight(request SearchRequest, hits []Hit) error {
 	highlighters := make([]*highlighter, len(request.Highlight.Fields))
 	for i, name := range request.Highlight.Fields {
-		highlighters[i] = &highlighter{analyzer: ix.shards[0].analyzer, field: name, phrases: map[string][][]string{}, known: map[string]bool{}}
+		highlighters[i] = &highlighter{analyzer: ix.mapping[name].analyzer(), field: name, phrases: map[string][][]string{}, known: map[string]bool{}}
 		highlighters[i].collect(request.Query)
 	}
 	for i := range hits {

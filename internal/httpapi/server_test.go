@@ -233,3 +233,21 @@ func TestHighlightResponse(t *testing.T) {
 	}
 	call(t, h, "POST", "/products/_search", `{"highlight":{"fields":{"brand":{}}}}`, 400)
 }
+
+func TestAnalyzerInMapping(t *testing.T) {
+	h := newServer(t)
+	call(t, h, "PUT", "/kitaplar", `{"mappings":{"properties":{"title":{"type":"text","analyzer":"turkish"}}}}`, 200)
+	call(t, h, "PUT", "/kitaplar/_doc/1", `{"title":"Eski kitaplar"}`, 201)
+	hits := call(t, h, "POST", "/kitaplar/_search", `{"query":{"match":{"title":"KİTABI"}}}`, 200)["hits"].(map[string]any)
+	if hits["total"] != 1.0 {
+		t.Errorf("hits = %v", hits)
+	}
+	listed := call(t, h, "GET", "/_indexes", "", 200)["indexes"].([]any)[0].(map[string]any)
+	title := listed["mappings"].(map[string]any)["properties"].(map[string]any)["title"].(map[string]any)
+	if title["type"] != "text" || title["analyzer"] != "turkish" {
+		t.Errorf("title = %v", title)
+	}
+	call(t, h, "PUT", "/bad", `{"mappings":{"properties":{"title":{"type":"text","analyzer":"klingon"}}}}`, 400)
+	call(t, h, "PUT", "/bad", `{"mappings":{"properties":{"title":{"type":"text","boost":2}}}}`, 400)
+	call(t, h, "PUT", "/bad", `{"mappings":{"properties":{"title":"text"}}}`, 400)
+}
