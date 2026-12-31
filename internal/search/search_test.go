@@ -1,6 +1,7 @@
 package search
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -13,9 +14,13 @@ import (
 
 var testMapping = map[string]FieldType{"title": Text, "brand": Keyword, "price": Number}
 
-func newTestIndex(t *testing.T, docs ...string) *Index {
+func newTestIndex(t *testing.T, docs ...string) *shard {
 	t.Helper()
-	ix, err := createIndex(t.TempDir(), testMapping, defaultFlushBytes)
+	dir := t.TempDir()
+	if err := createShard(dir, testMapping); err != nil {
+		t.Fatal(err)
+	}
+	ix, err := openTestShard(dir, defaultFlushBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,14 +31,44 @@ func newTestIndex(t *testing.T, docs ...string) *Index {
 	return ix
 }
 
-func put(t *testing.T, ix *Index, id, doc string) {
+func openTestShard(dir string, flushBytes int64) (*shard, error) {
+	sh, err := openShard(dir, flushBytes)
+	if err == nil {
+		sh.mergeSlots = make(chan struct{}, 1)
+	}
+	return sh, err
+}
+
+func (sh *shard) asIndex() *Index {
+	return &Index{mapping: sh.mapping, shards: []*shard{sh}, limits: newLimits()}
+}
+
+func (sh *shard) Put(id string, source []byte) (string, bool, error) {
+	return sh.asIndex().Put(id, source)
+}
+
+func (sh *shard) PutMany(docs []Doc) error {
+	for _, result := range sh.asIndex().PutMany(docs) {
+		if result.Err != nil {
+			return result.Err
+		}
+	}
+	return nil
+}
+
+func (sh *shard) Get(id string) (json.RawMessage, error)       { return sh.get(id) }
+func (sh *shard) Delete(id string) error                       { return sh.delete(id) }
+func (sh *shard) ForceMerge() (int, error)                     { return sh.forceMerge() }
+func (sh *shard) Search(request SearchRequest) (Result, error) { return sh.asIndex().Search(request) }
+
+func put(t *testing.T, ix *shard, id, doc string) {
 	t.Helper()
 	if _, _, err := ix.Put(id, []byte(doc)); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func searchFor(t *testing.T, ix *Index, query string) Result {
+func searchFor(t *testing.T, ix *shard, query string) Result {
 	t.Helper()
 	q, err := ParseQuery([]byte(query))
 	if err != nil {
@@ -58,7 +93,7 @@ func near(a, b float64) bool {
 	return math.Abs(a-b) < 1e-8
 }
 
-func catalog(t *testing.T) *Index {
+func catalog(t *testing.T) *shard {
 	return newTestIndex(t,
 		`{"title":"red running shoes","brand":"Acme","price":50}`,
 		`{"title":"blue running jacket","brand":"Acme","price":120}`,
@@ -68,6 +103,7 @@ func catalog(t *testing.T) *Index {
 }
 
 func TestStandardAnalyzer(t *testing.T) {
+	t.Parallel()
 	cases := map[string][]string{
 		"Quick, BROWN-fox 42!":   {"quick", "brown", "fox", "42"},
 		"Çay İÇTİM Ankara'da":    {"çay", "içtim", "ankara", "da"},
@@ -82,6 +118,7 @@ func TestStandardAnalyzer(t *testing.T) {
 }
 
 func TestBM25MatchesHandComputedScores(t *testing.T) {
+	t.Parallel()
 	ix := newTestIndex(t,
 		`{"title":"red fox"}`,
 		`{"title":"red red blue car"}`,
@@ -101,6 +138,7 @@ func TestBM25MatchesHandComputedScores(t *testing.T) {
 }
 
 func TestQueries(t *testing.T) {
+	t.Parallel()
 	ix := catalog(t)
 	cases := []struct {
 		name, query string
@@ -135,6 +173,7 @@ func TestQueries(t *testing.T) {
 }
 
 func TestFilterAndMustNotDoNotAffectScore(t *testing.T) {
+	t.Parallel()
 	ix := catalog(t)
 	plain := searchFor(t, ix, `{"match":{"title":"red"}}`)
 	filtered := searchFor(t, ix, `{"bool":{
@@ -154,6 +193,7 @@ func TestFilterAndMustNotDoNotAffectScore(t *testing.T) {
 }
 
 func TestPagination(t *testing.T) {
+	t.Parallel()
 	ix := catalog(t)
 	q := Query{Bool: &BoolQuery{}}
 	result, err := ix.Search(SearchRequest{Query: q, From: 1, Size: 2})
@@ -174,6 +214,7 @@ func TestPagination(t *testing.T) {
 }
 
 func TestUpdateAndDeleteKeepStatisticsExact(t *testing.T) {
+	t.Parallel()
 	changed := newTestIndex(t,
 		`{"title":"old red red words","brand":"Old","price":1}`,
 		`{"title":"red wool hat","brand":"Globex","price":20}`,
@@ -208,6 +249,7 @@ func TestUpdateAndDeleteKeepStatisticsExact(t *testing.T) {
 }
 
 func TestRejectedUpdateKeepsOldDocument(t *testing.T) {
+	t.Parallel()
 	ix := catalog(t)
 	for _, doc := range []string{
 		`{"title":5}`, `{"price":"5"}`, `{"brand":["a"]}`, `{"colour":"red"}`, `[]`, `null`, ``, `{"title":`, `{"price":1e999}`,
@@ -222,6 +264,7 @@ func TestRejectedUpdateKeepsOldDocument(t *testing.T) {
 }
 
 func TestNullFieldIsNotIndexed(t *testing.T) {
+	t.Parallel()
 	ix := newTestIndex(t, `{"title":null,"price":null}`)
 	if got := searchFor(t, ix, `{"range":{"price":{"gte":0}}}`); got.Total != 0 {
 		t.Errorf("total = %d", got.Total)
@@ -232,6 +275,7 @@ func TestNullFieldIsNotIndexed(t *testing.T) {
 }
 
 func TestInvalidQueries(t *testing.T) {
+	t.Parallel()
 	ix := catalog(t)
 	deep := strings.Repeat(`{"bool":{"must":`, 40) + `{"bool":{}}` + strings.Repeat(`}}`, 40)
 	for _, query := range []string{
@@ -252,22 +296,23 @@ func TestInvalidQueries(t *testing.T) {
 }
 
 func TestEngineCreateIndex(t *testing.T) {
+	t.Parallel()
 	e, err := Open(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer e.Close()
 	mapping := map[string]FieldType{"title": Text}
-	if err := e.CreateIndex("books", mapping); err != nil {
+	if err := e.CreateIndex("books", mapping, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.CreateIndex("books", mapping); !errors.Is(err, ErrIndexExists) {
+	if err := e.CreateIndex("books", mapping, 1); !errors.Is(err, ErrIndexExists) {
 		t.Errorf("duplicate: err = %v", err)
 	}
-	if err := e.CreateIndex("../Books", mapping); !errors.Is(err, ErrInvalid) {
+	if err := e.CreateIndex("../Books", mapping, 1); !errors.Is(err, ErrInvalid) {
 		t.Errorf("bad name: err = %v", err)
 	}
-	if err := e.CreateIndex("other", map[string]FieldType{"title": "date"}); !errors.Is(err, ErrInvalid) {
+	if err := e.CreateIndex("other", map[string]FieldType{"title": "date"}, 1); !errors.Is(err, ErrInvalid) {
 		t.Errorf("bad type: err = %v", err)
 	}
 	if _, err := e.Index("missing"); !errors.Is(err, ErrIndexNotFound) {
@@ -276,6 +321,7 @@ func TestEngineCreateIndex(t *testing.T) {
 }
 
 func TestConcurrentReadsAndWrites(t *testing.T) {
+	t.Parallel()
 	const writers, readers, rounds, keys = 4, 4, 300, 20
 	ix := newTestIndex(t)
 	ix.flushBytes, ix.flushAt = 8<<10, 8<<10

@@ -16,9 +16,9 @@ import (
 
 const crashDirEnv = "GSEARCH_CRASH_TEST_DIR"
 
-func reopen(t *testing.T, dir string) *Index {
+func reopen(t *testing.T, dir string) *shard {
 	t.Helper()
-	ix, err := openIndex(dir, defaultFlushBytes)
+	ix, err := openTestShard(dir, defaultFlushBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -26,19 +26,19 @@ func reopen(t *testing.T, dir string) *Index {
 	return ix
 }
 
-func crash(ix *Index) string {
+func crash(ix *shard) string {
 	ix.wal.file.Close()
 	return ix.dir
 }
 
-func flush(t *testing.T, ix *Index) {
+func flush(t *testing.T, ix *shard) {
 	t.Helper()
 	if err := ix.flush(); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func contents(ix *Index) map[string]string {
+func contents(ix *shard) map[string]string {
 	all := map[string]string{}
 	for id, at := range ix.ids {
 		all[id] = string(at.segment.docs[at.doc].source)
@@ -64,6 +64,7 @@ var comparedQueries = []string{
 }
 
 func TestSegmentsScoreLikeOneIndex(t *testing.T) {
+	t.Parallel()
 	single := catalog(t)
 	split := newTestIndex(t)
 	for i, doc := range []string{
@@ -93,13 +94,14 @@ func TestSegmentsScoreLikeOneIndex(t *testing.T) {
 }
 
 func TestUpdatesAndDeletesOfFlushedDocuments(t *testing.T) {
+	t.Parallel()
 	ix := catalog(t)
 	flush(t, ix)
 	put(t, ix, "1", `{"title":"yellow boots","brand":"Initech","price":70}`)
 	if err := ix.Delete("3"); err != nil {
 		t.Fatal(err)
 	}
-	check := func(stage string, ix *Index) {
+	check := func(stage string, ix *shard) {
 		t.Helper()
 		for query, want := range map[string][]string{
 			`{"match":{"title":"red"}}`:            {},
@@ -127,6 +129,7 @@ func TestUpdatesAndDeletesOfFlushedDocuments(t *testing.T) {
 }
 
 func TestFlushWithOnlyDeletes(t *testing.T) {
+	t.Parallel()
 	ix := catalog(t)
 	flush(t, ix)
 	if err := ix.Delete("2"); err != nil {
@@ -143,6 +146,7 @@ func TestFlushWithOnlyDeletes(t *testing.T) {
 }
 
 func TestWALCutAtEveryByte(t *testing.T) {
+	t.Parallel()
 	ix := newTestIndex(t)
 	type state struct {
 		size int64
@@ -178,7 +182,7 @@ func TestWALCutAtEveryByte(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, name), damaged, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			recovered, err := openIndex(dir, defaultFlushBytes)
+			recovered, err := openTestShard(dir, defaultFlushBytes)
 			if err != nil {
 				t.Fatalf("cut at %d: %v", cut, err)
 			}
@@ -191,6 +195,7 @@ func TestWALCutAtEveryByte(t *testing.T) {
 }
 
 func TestWritesContinueAfterTornTail(t *testing.T) {
+	t.Parallel()
 	ix := newTestIndex(t, `{"title":"kept"}`)
 	path := filepath.Join(ix.dir, ix.manifest.WAL)
 	dir := crash(ix)
@@ -209,6 +214,7 @@ func TestWritesContinueAfterTornTail(t *testing.T) {
 }
 
 func TestInterruptedFlushLeavesOldStateIntact(t *testing.T) {
+	t.Parallel()
 	ix := catalog(t)
 	want := contents(ix)
 	before := copyDir(t, ix.dir)
@@ -238,6 +244,7 @@ func TestInterruptedFlushLeavesOldStateIntact(t *testing.T) {
 }
 
 func TestFailedFlushKeepsAcceptingWrites(t *testing.T) {
+	t.Parallel()
 	ix := catalog(t)
 	blocker := filepath.Join(ix.dir, "manifest.json.tmp")
 	if err := os.Mkdir(blocker, 0o700); err != nil {
@@ -257,6 +264,7 @@ func TestFailedFlushKeepsAcceptingWrites(t *testing.T) {
 }
 
 func TestWALFailureMakesIndexReadOnly(t *testing.T) {
+	t.Parallel()
 	ix := catalog(t)
 	ix.wal.file.Close()
 	if _, _, err := ix.Put("9", []byte(`{"title":"lost"}`)); !errors.Is(err, ErrReadOnly) {
@@ -271,6 +279,7 @@ func TestWALFailureMakesIndexReadOnly(t *testing.T) {
 }
 
 func TestCorruptSegmentIsRejected(t *testing.T) {
+	t.Parallel()
 	ix := catalog(t)
 	flush(t, ix)
 	path := filepath.Join(ix.dir, ix.frozen[0].file)
@@ -285,23 +294,24 @@ func TestCorruptSegmentIsRejected(t *testing.T) {
 		if err := os.WriteFile(path, data, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := openIndex(dir, defaultFlushBytes); !errors.Is(err, errCorrupt) {
+		if _, err := openTestShard(dir, defaultFlushBytes); !errors.Is(err, errCorrupt) {
 			t.Errorf("err = %v", err)
 		}
 	}
 }
 
 func TestEngineReopen(t *testing.T) {
+	t.Parallel()
 	dir := t.TempDir()
 	e, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.CreateIndex("con", testMapping); err != nil {
+	if err := e.CreateIndex("con", testMapping, 1); err != nil {
 		t.Fatal(err)
 	}
 	ix, _ := e.Index("con")
-	put(t, ix, "1", `{"title":"kept"}`)
+	put(t, ix.shards[0], "1", `{"title":"kept"}`)
 	if second, err := Open(dir); err == nil {
 		second.Close()
 		t.Error("a second engine opened the same data directory")
@@ -323,13 +333,13 @@ func TestEngineReopen(t *testing.T) {
 	if ix, err = e.Index("con"); err != nil {
 		t.Fatal(err)
 	}
-	if len(ix.frozen) != 1 || !ix.wal.empty() {
-		t.Errorf("clean shutdown left %d segments and a WAL of %d bytes", len(ix.frozen), ix.wal.size)
+	if sh := ix.shards[0]; len(sh.frozen) != 1 || !sh.wal.empty() {
+		t.Errorf("clean shutdown left %d segments and a WAL of %d bytes", len(sh.frozen), sh.wal.size)
 	}
-	if got := searchFor(t, ix, `{"match":{"title":"kept"}}`); got.Total != 1 {
+	if got := searchFor(t, ix.shards[0], `{"match":{"title":"kept"}}`); got.Total != 1 {
 		t.Errorf("total = %d", got.Total)
 	}
-	if err := e.CreateIndex("unfinished", testMapping); err != nil {
+	if err := e.CreateIndex("unfinished", testMapping, 1); err != nil {
 		t.Errorf("create over unfinished directory: %v", err)
 	}
 }
@@ -339,6 +349,7 @@ func TestKilledProcessKeepsAcknowledgedWrites(t *testing.T) {
 		writeUntilKilled(dir)
 		return
 	}
+	t.Parallel()
 	dir := filepath.Join(t.TempDir(), "data")
 	acknowledged := map[string]string{}
 	merged := false
@@ -366,7 +377,7 @@ func TestKilledProcessKeepsAcknowledgedWrites(t *testing.T) {
 		}
 		child.Wait()
 
-		e, err := open(dir, 2<<10)
+		e, err := open(dir, 512)
 		if err != nil {
 			t.Fatalf("round %d: %v", round, err)
 		}
@@ -374,11 +385,14 @@ func TestKilledProcessKeepsAcknowledgedWrites(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ix.stopMerging()
-		for _, s := range ix.frozen {
-			merged = merged || len(s.docs) > 60
+		got := map[string]string{}
+		for _, sh := range ix.shards {
+			sh.stopMerging()
+			for _, s := range sh.frozen {
+				merged = merged || len(s.docs) > 24
+			}
+			maps.Copy(got, contents(sh))
 		}
-		got := contents(ix)
 		unacknowledgedDeletes := 0
 		for id, want := range acknowledged {
 			source, exists := got[id]
@@ -397,7 +411,7 @@ func TestKilledProcessKeepsAcknowledgedWrites(t *testing.T) {
 		if unacknowledgedDeletes > 1 {
 			t.Errorf("round %d: %d acknowledged documents are missing, at most 1 delete can be in flight", round, unacknowledgedDeletes)
 		}
-		ix.wal.file.Close()
+		ix.abandon()
 		e.lock.Close()
 	}
 	if !merged {
@@ -407,14 +421,14 @@ func TestKilledProcessKeepsAcknowledgedWrites(t *testing.T) {
 
 func writeUntilKilled(dir string) {
 	round := os.Getenv("GSEARCH_CRASH_TEST_ROUND")
-	e, err := open(dir, 2<<10)
+	e, err := open(dir, 512)
 	if err != nil {
 		fmt.Println(err)
 		return
 	}
 	ix, err := e.Index("crash")
 	if errors.Is(err, ErrIndexNotFound) {
-		if err = e.CreateIndex("crash", testMapping); err == nil {
+		if err = e.CreateIndex("crash", testMapping, 3); err == nil {
 			ix, err = e.Index("crash")
 		}
 	}

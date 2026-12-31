@@ -63,6 +63,9 @@ func (s *server) createIndex(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var request struct {
+		Settings struct {
+			Shards *int `json:"shards"`
+		} `json:"settings"`
 		Mappings struct {
 			Properties map[string]struct {
 				Type search.FieldType `json:"type"`
@@ -78,11 +81,15 @@ func (s *server) createIndex(w http.ResponseWriter, r *http.Request) {
 		mapping[name] = property.Type
 	}
 	name := r.PathValue("index")
-	if err := s.engine.CreateIndex(name, mapping); err != nil {
+	shards := 1
+	if request.Settings.Shards != nil {
+		shards = *request.Settings.Shards
+	}
+	if err := s.engine.CreateIndex(name, mapping, shards); err != nil {
 		writeError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, object{"acknowledged": true, "index": name})
+	writeJSON(w, http.StatusOK, object{"acknowledged": true, "index": name, "shards": shards})
 }
 
 func (s *server) addDoc(w http.ResponseWriter, r *http.Request) {
@@ -153,11 +160,7 @@ func (s *server) bulk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	outcomes, err := ix.PutMany(items)
-	if err != nil {
-		writeError(w, err)
-		return
-	}
+	outcomes := ix.PutMany(items)
 	failed := false
 	results := make([]object, 0, len(outcomes))
 	for _, outcome := range outcomes {

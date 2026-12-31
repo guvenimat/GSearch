@@ -3,7 +3,6 @@ package search
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -28,6 +27,7 @@ type Engine struct {
 	dir        string
 	lock       *os.File
 	flushBytes int64
+	limits     limits
 	mu         sync.RWMutex
 	indexes    map[string]*Index
 }
@@ -44,11 +44,10 @@ func open(dir string, flushBytes int64) (*Engine, error) {
 	if err != nil {
 		return nil, fmt.Errorf("lock data directory %s, is another server using it? %w", dir, err)
 	}
-	e := &Engine{dir: dir, lock: lock, flushBytes: flushBytes, indexes: map[string]*Index{}}
+	e := &Engine{dir: dir, lock: lock, flushBytes: flushBytes, limits: newLimits(), indexes: map[string]*Index{}}
 	if err := e.load(); err != nil {
 		for _, ix := range e.indexes {
-			ix.stopMerging()
-			ix.wal.file.Close()
+			ix.abandon()
 		}
 		lock.Close()
 		return nil, err
@@ -66,24 +65,25 @@ func (e *Engine) load() error {
 		if !ok || !entry.IsDir() || !indexName.MatchString(name) {
 			continue
 		}
-		ix, err := openIndex(filepath.Join(e.dir, entry.Name()), e.flushBytes)
-		if errors.Is(err, fs.ErrNotExist) && !manifestExists(filepath.Join(e.dir, entry.Name())) {
-			log.Printf("skipping %s: it has no manifest, index creation did not finish", entry.Name())
+		dir := filepath.Join(e.dir, entry.Name())
+		complete, err := isComplete(dir)
+		if err != nil {
+			return err
+		}
+		if !complete {
+			log.Printf("skipping %s: index creation did not finish", entry.Name())
 			continue
 		}
+		ix, err := openIndex(dir, e.flushBytes, e.limits)
 		if err != nil {
 			return fmt.Errorf("open index %q: %w", name, err)
 		}
 		e.indexes[name] = ix
-		log.Printf("opened index %q: %d documents, %d segments", name, len(ix.ids), len(ix.frozen))
+		docs, segments := ix.counts()
+		log.Printf("opened index %q: %d documents, %d shards, %d segments", name, docs, ix.Shards(), segments)
 		ix.startMerging()
 	}
 	return nil
-}
-
-func manifestExists(dir string) bool {
-	_, err := os.Stat(filepath.Join(dir, manifestFile))
-	return !errors.Is(err, fs.ErrNotExist)
 }
 
 func (e *Engine) Close() error {
@@ -98,7 +98,7 @@ func (e *Engine) Close() error {
 	return errors.Join(err, e.lock.Close())
 }
 
-func (e *Engine) CreateIndex(name string, mapping map[string]FieldType) error {
+func (e *Engine) CreateIndex(name string, mapping map[string]FieldType, shards int) error {
 	if !indexName.MatchString(name) {
 		return fmt.Errorf("%w: index name %q must match %s", ErrInvalid, name, indexName)
 	}
@@ -107,7 +107,7 @@ func (e *Engine) CreateIndex(name string, mapping map[string]FieldType) error {
 	if _, ok := e.indexes[name]; ok {
 		return fmt.Errorf("%w: %q", ErrIndexExists, name)
 	}
-	ix, err := createIndex(filepath.Join(e.dir, indexDirPrefix+name), mapping, e.flushBytes)
+	ix, err := createIndex(filepath.Join(e.dir, indexDirPrefix+name), mapping, shards, e.flushBytes, e.limits)
 	if err != nil {
 		return err
 	}

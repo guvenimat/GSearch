@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-func checkIDs(t *testing.T, ix *Index) {
+func checkIDs(t *testing.T, ix *shard) {
 	t.Helper()
 	live := 0
 	for _, s := range append(slices.Clone(ix.frozen), ix.active) {
@@ -41,7 +41,7 @@ func segmentFiles(t *testing.T, dir string) []string {
 	return files
 }
 
-func fragmented(t *testing.T) *Index {
+func fragmented(t *testing.T) *shard {
 	ix := newTestIndex(t)
 	for i, doc := range []string{
 		`{"title":"old red text","brand":"Old","price":1}`,
@@ -61,6 +61,7 @@ func fragmented(t *testing.T) *Index {
 }
 
 func TestForceMergeMatchesFreshIndex(t *testing.T) {
+	t.Parallel()
 	ix := fragmented(t)
 	if n, err := ix.ForceMerge(); err != nil || n != 1 {
 		t.Fatalf("segments = %d, err = %v", n, err)
@@ -90,6 +91,7 @@ func TestForceMergeMatchesFreshIndex(t *testing.T) {
 }
 
 func TestWritesDuringMergeSurvive(t *testing.T) {
+	t.Parallel()
 	ix := fragmented(t)
 	flush(t, ix)
 	job := ix.prepareMerge(func() []*segment { return ix.frozen })
@@ -123,6 +125,7 @@ func TestWritesDuringMergeSurvive(t *testing.T) {
 }
 
 func TestCrashAroundMergeCommit(t *testing.T) {
+	t.Parallel()
 	ix := fragmented(t)
 	want := contents(ix)
 	inputs := copyDir(t, ix.dir)
@@ -156,6 +159,7 @@ func TestCrashAroundMergeCommit(t *testing.T) {
 }
 
 func TestFailedMergeKeepsOldSegments(t *testing.T) {
+	t.Parallel()
 	ix := fragmented(t)
 	want := contents(ix)
 	job := ix.prepareMerge(func() []*segment { return ix.frozen })
@@ -180,7 +184,8 @@ func TestFailedMergeKeepsOldSegments(t *testing.T) {
 }
 
 func TestPickSegments(t *testing.T) {
-	ix := &Index{flushBytes: 256 * 100}
+	t.Parallel()
+	ix := &shard{flushBytes: 256 * 100}
 	build := func(size int64, live, dead int) *segment {
 		s := &segment{size: size, dead: dead, docs: make([]document, live+dead)}
 		for i := range live {
@@ -211,6 +216,7 @@ func TestPickSegments(t *testing.T) {
 }
 
 func TestBackgroundMerge(t *testing.T) {
+	t.Parallel()
 	ix := newTestIndex(t)
 	ix.startMerging()
 	for i := range 4 {
