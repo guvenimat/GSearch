@@ -82,6 +82,10 @@ func TestShardCountDoesNotChangeResults(t *testing.T) {
 		request(t, `{"range":{"price":{"gte":50,"lt":300}}}`, `[{"brand":"desc"},"price"]`,
 			`{"b":{"terms":{"field":"brand","size":4},"aggs":{"p":{"stats":{"field":"price"}}}},"h":{"histogram":{"field":"price","interval":40}}}`),
 	}
+	requests = append(requests,
+		request(t, `{"match":{"title":{"query":"runing sheos","fuzziness":"auto"}}}`, `["_score","price"]`, ""),
+		request(t, `{"match_bool_prefix":{"title":"blue sh"}}`, `["_score","price"]`, ""),
+	)
 	requests[1].From, requests[1].Size = 7, 13
 	single := build(1)
 	for _, shards := range []int{2, 5} {

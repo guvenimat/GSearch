@@ -333,7 +333,7 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 	ix := newTestIndex(t)
 	ix.flushBytes, ix.flushAt = 8<<10, 8<<10
 	ix.startMerging()
-	q, err := ParseQuery([]byte(`{"bool":{"must":{"match":{"title":"shared"}},"filter":{"range":{"price":{"gte":0}}}}}`))
+	q, err := ParseQuery([]byte(`{"bool":{"must":{"match":{"title":"shared"}},"filter":{"range":{"price":{"gte":0}}},"should":[{"prefix":{"title":"token1"}},{"match":{"title":{"query":"tokne12","fuzziness":"auto"}}},{"match_phrase":{"title":"shared token5"}}]}}`))
 	if err != nil {
 		t.Fatal(err)
 	}

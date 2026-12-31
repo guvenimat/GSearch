@@ -15,6 +15,9 @@ type highlighter struct {
 	analyzer Analyzer
 	field    string
 	phrases  map[string][][]string
+	prefixes []string
+	fuzzy    []*fuzzyMatcher
+	known    map[string]bool
 }
 
 type span struct {
@@ -83,7 +86,7 @@ func (ix *Index) checkHighlight(h *Highlight) error {
 func (ix *Index) highlight(request SearchRequest, hits []Hit) error {
 	highlighters := make([]*highlighter, len(request.Highlight.Fields))
 	for i, name := range request.Highlight.Fields {
-		highlighters[i] = &highlighter{analyzer: ix.shards[0].analyzer, field: name, phrases: map[string][][]string{}}
+		highlighters[i] = &highlighter{analyzer: ix.shards[0].analyzer, field: name, phrases: map[string][][]string{}, known: map[string]bool{}}
 		highlighters[i].collect(request.Query)
 	}
 	for i := range hits {
@@ -115,11 +118,21 @@ func (h *highlighter) collect(q Query) {
 			return
 		}
 		for i := range terms {
-			h.add(terms[i : i+1])
+			if q.Match.Prefix && i == len(terms)-1 {
+				h.prefixes = append(h.prefixes, terms[i])
+			} else if edits := q.Match.edits(terms[i]); edits > 0 {
+				h.fuzzy = append(h.fuzzy, newFuzzyMatcher(terms[i], edits))
+			} else {
+				h.add(terms[i : i+1])
+			}
 		}
 	case q.Term != nil && q.Term.Field == h.field:
 		if term, ok := q.Term.Value.(string); ok {
 			h.add([]string{term})
+		}
+	case q.Prefix != nil && q.Prefix.Field == h.field:
+		if prefix, ok := q.Prefix.Value.(string); ok {
+			h.prefixes = append(h.prefixes, prefix)
 		}
 	case q.Bool != nil:
 		for _, clauses := range [][]Query{q.Bool.Must, q.Bool.Filter, q.Bool.Should} {
@@ -137,9 +150,6 @@ func (h *highlighter) add(phrase []string) {
 }
 
 func (h *highlighter) find(text string) []span {
-	if len(h.phrases) == 0 {
-		return nil
-	}
 	var spans []span
 	tokens := h.analyzer.Analyze(text)
 	for i, token := range tokens {
@@ -148,6 +158,9 @@ func (h *highlighter) find(text string) []span {
 			if len(phrase) > longest && startsWith(tokens[i:], phrase) {
 				longest = len(phrase)
 			}
+		}
+		if longest == 0 && h.resembles(token.Term) {
+			longest = 1
 		}
 		if longest == 0 {
 			continue
@@ -160,6 +173,24 @@ func (h *highlighter) find(text string) []span {
 		}
 	}
 	return spans
+}
+
+func (h *highlighter) resembles(term string) bool {
+	matched, ok := h.known[term]
+	if ok {
+		return matched
+	}
+	for _, prefix := range h.prefixes {
+		matched = matched || strings.HasPrefix(term, prefix)
+	}
+	for _, m := range h.fuzzy {
+		if !matched {
+			distance, _ := m.distance(term)
+			matched = distance >= 0
+		}
+	}
+	h.known[term] = matched
+	return matched
 }
 
 func startsWith(tokens []Token, phrase []string) bool {

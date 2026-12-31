@@ -191,7 +191,7 @@ func (sh *shard) reindexSegment(data []byte) (*segment, error) {
 		}
 		s.add(d.id, d.source, values)
 	}
-	s.dropOrdinalLookup()
+	s.freeze(s.termLists())
 	return s, nil
 }
 
@@ -348,10 +348,11 @@ func (sh *shard) flush() error {
 		return err
 	}
 
+	terms := sh.active.termLists()
 	old, oldFile := sh.wal, sh.manifest.WAL
 	sh.wal, sh.manifest, sh.flushAt = w, next, sh.flushBytes
 	sh.mu.Lock()
-	sh.active.dropOrdinalLookup()
+	sh.active.freeze(terms)
 	sh.frozen = frozen
 	sh.active = newSegment(sh.mapping)
 	sh.mu.Unlock()

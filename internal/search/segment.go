@@ -16,6 +16,7 @@ type field struct {
 	typ       FieldType
 	postings  map[string][]Posting
 	positions map[string][]uint32
+	sorted    []string
 	lengths   []uint32
 	totalLen  int
 	docCount  int

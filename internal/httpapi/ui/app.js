@@ -102,16 +102,21 @@ function buildFilters() {
 function buildRequest() {
   const text = $("text").value.trim();
   const mode = $("mode").value;
+  $("typos").disabled = mode === "phrase";
   const request = { from, size: PAGE_SIZE };
   const bool = {};
   if (text !== "") {
     bool.must = {
       bool: {
-        should: [...namesOf("text"), ...namesOf("keyword")].map((name) => {
+        should: [...namesOf("text"), ...namesOf("keyword")].flatMap((name) => {
           if (mode === "phrase") {
-            return { match_phrase: { [name]: text } };
+            return [{ match_phrase: { [name]: text } }];
           }
-          return { match: { [name]: { query: text, operator: mode === "all" ? "and" : "or" } } };
+          const options = { query: text, operator: mode === "all" ? "and" : "or" };
+          if ($("typos").checked) {
+            options.fuzziness = "auto";
+          }
+          return [{ match: { [name]: options } }, { match_bool_prefix: { [name]: options } }];
         }),
       },
     };
@@ -302,6 +307,7 @@ $("index").addEventListener("change", selectIndex);
 $("text").addEventListener("input", restart);
 $("mode").addEventListener("change", restart);
 $("sort").addEventListener("change", restart);
+$("typos").addEventListener("change", restart);
 $("form").addEventListener("submit", (event) => {
   event.preventDefault();
   from = 0;

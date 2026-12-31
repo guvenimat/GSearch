@@ -52,6 +52,7 @@ type searcher struct {
 	segments []*segment
 	mu       sync.Mutex
 	stats    map[termKey]termStats
+	similar  map[fuzzyKey]similarTerms
 }
 
 type shardResult struct {
@@ -94,7 +95,7 @@ func (ix *Index) execute(request SearchRequest) (Result, error) {
 		sh.mu.RLock()
 		defer sh.mu.RUnlock()
 	}
-	shared := &searcher{analyzer: ix.shards[0].analyzer, stats: map[termKey]termStats{}}
+	shared := &searcher{analyzer: ix.shards[0].analyzer, stats: map[termKey]termStats{}, similar: map[fuzzyKey]similarTerms{}}
 	results := make([]shardResult, len(ix.shards))
 	for i, sh := range ix.shards {
 		results[i].first = len(shared.segments)
@@ -179,6 +180,8 @@ func (s segmentSearcher) run(q Query) ([]hit, error) {
 		return s.runMatch(q.Match)
 	case q.Term != nil:
 		return s.runTerm(q.Term)
+	case q.Prefix != nil:
+		return s.runPrefix(q.Prefix)
 	case q.Range != nil:
 		return s.runRange(q.Range)
 	case q.Bool != nil:
@@ -192,20 +195,37 @@ func (s segmentSearcher) runMatch(q *MatchQuery) ([]hit, error) {
 	if err != nil {
 		return nil, err
 	}
-	if f.typ != Text {
+	loose := q.Prefix || q.Fuzziness != 0
+	if f.typ == Number && loose {
+		return nil, fmt.Errorf("%w: prefix and fuzzy matching need a text or keyword field, %q is number", ErrInvalid, q.Field)
+	}
+	if f.typ != Text && !loose {
 		return s.runTerm(&TermQuery{Field: q.Field, Value: q.Value})
 	}
 	text, ok := q.Value.(string)
 	if !ok {
 		return nil, fmt.Errorf("%w: field %q expects a string", ErrInvalid, q.Field)
 	}
-	tokens := s.analyzer.Analyze(text)
+	tokens := []Token{{Term: text}}
+	if f.typ == Text {
+		tokens = s.analyzer.Analyze(text)
+	}
+	if q.Fuzziness != 0 && len(tokens) > maxFuzzyWords {
+		return nil, fmt.Errorf("%w: a fuzzy match can have at most %d words", ErrInvalid, maxFuzzyWords)
+	}
 	if q.Phrase {
 		return s.scorePhrase(q.Field, tokens), nil
 	}
 	var hits []hit
 	for i, token := range tokens {
-		matches := s.scoreTerm(q.Field, token.Term)
+		var matches []hit
+		if q.Prefix && i == len(tokens)-1 {
+			matches = s.scorePrefix(f, token.Term)
+		} else if edits := q.edits(token.Term); edits > 0 {
+			matches = s.scoreSimilar(q.Field, token.Term, edits)
+		} else {
+			matches = s.scoreTerm(q.Field, token.Term)
+		}
 		switch {
 		case i == 0:
 			hits = matches
@@ -329,11 +349,14 @@ func (s segmentSearcher) all() []hit {
 
 func (s segmentSearcher) scoreTerm(name, term string) []hit {
 	f := s.segment.fields[name]
-	list := f.postings[term]
-	if len(list) == 0 {
+	if len(f.postings[term]) == 0 {
 		return nil
 	}
-	stats := s.termStats(name, term)
+	return s.scorePostings(f, term, s.termStats(name, term))
+}
+
+func (s segmentSearcher) scorePostings(f *field, term string, stats termStats) []hit {
+	list := f.postings[term]
 	hits := make([]hit, 0, len(list))
 	for _, p := range list {
 		if !s.segment.live(p.Doc) {
