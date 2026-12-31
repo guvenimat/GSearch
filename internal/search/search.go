@@ -48,7 +48,7 @@ type termStats struct {
 }
 
 type searcher struct {
-	analyzer Analyzer
+	mapping  Mapping
 	segments []*segment
 	mu       sync.Mutex
 	stats    map[termKey]termStats
@@ -95,7 +95,7 @@ func (ix *Index) execute(request SearchRequest) (Result, error) {
 		sh.mu.RLock()
 		defer sh.mu.RUnlock()
 	}
-	shared := &searcher{analyzer: ix.shards[0].analyzer, stats: map[termKey]termStats{}, similar: map[fuzzyKey]similarTerms{}}
+	shared := &searcher{mapping: ix.mapping, stats: map[termKey]termStats{}, similar: map[fuzzyKey]similarTerms{}}
 	results := make([]shardResult, len(ix.shards))
 	for i, sh := range ix.shards {
 		results[i].first = len(shared.segments)
@@ -208,7 +208,7 @@ func (s segmentSearcher) runMatch(q *MatchQuery) ([]hit, error) {
 	}
 	tokens := []Token{{Term: text}}
 	if f.typ == Text {
-		tokens = s.analyzer.Analyze(text)
+		tokens = s.mapping[q.Field].analyzer().Analyze(text)
 	}
 	if q.Fuzziness != 0 && len(tokens) > maxFuzzyWords {
 		return nil, fmt.Errorf("%w: a fuzzy match can have at most %d words", ErrInvalid, maxFuzzyWords)

@@ -27,7 +27,7 @@ The server includes a small search page at `/`, embedded in the binary. It works
 ## API
 
 - `GET /_indexes`: list the indexes with their mapping, shard count and number of documents
-- `PUT /{index}`: create an index with a mapping (`text`, `keyword`, `number`) and optionally `settings.shards` (1 to 64, default 1, fixed after creation)
+- `PUT /{index}`: create an index with a mapping (`text`, `keyword`, `number`), an optional `analyzer` per text field (`standard` or `turkish`) and optionally `settings.shards` (1 to 64, default 1, fixed after creation)
 - `POST /{index}/_doc`: add a document with a generated ID
 - `PUT /{index}/_doc/{id}`: add or replace a document
 - `GET /{index}/_doc/{id}`, `DELETE /{index}/_doc/{id}`
@@ -49,6 +49,14 @@ Create an index with four shards:
 
 ```bat
 curl -s -X PUT http://127.0.0.1:9200/events -d "{\"settings\":{\"shards\":4},\"mappings\":{\"properties\":{\"message\":{\"type\":\"text\"}}}}"
+```
+
+Create an index with a Turkish text field. A search for `kitap` then also finds `kitaplar`:
+
+```bat
+curl -s -X PUT http://127.0.0.1:9200/books -d "{\"mappings\":{\"properties\":{\"title\":{\"type\":\"text\",\"analyzer\":\"turkish\"}}}}"
+curl -s -X PUT http://127.0.0.1:9200/books/_doc/1 -d "{\"title\":\"Eski kitaplar\"}"
+curl -s -X POST http://127.0.0.1:9200/books/_search -d "{\"query\":{\"match\":{\"title\":\"kitap\"}}}"
 ```
 
 Load the sample data. `--data-binary` matters, because `-d` strips the newlines:
@@ -160,7 +168,7 @@ When the WAL reaches 16 MB, or on a clean shutdown, the in-memory part becomes a
 
 Segments are merged in the background, one merge at a time per shard. Four segments of similar size become one, and a segment with more than 30% deleted documents is rewritten on its own. Searches and writes continue while the new file is built; documents deleted in the meantime are marked in the new segment before it goes live. A crash during a merge leaves the old segments in use.
 
-Segments written before word positions were added are reindexed from their stored documents on the first start and replaced one by one. Older versions of the server cannot open the data directory after that.
+Segments written before word positions were added are reindexed from their stored documents on the first start and replaced one by one. Older versions of the server cannot open a data directory that a newer version has written to.
 
 If a WAL write fails, the shard becomes read-only and writes to it return 503 until the server is restarted. Other shards keep working.
 
@@ -192,7 +200,9 @@ Shards make loading and single heavy queries faster. When many clients already k
 - `terms` counts are exact and sorted by count, then key; documents outside the returned buckets are in `sum_other_doc_count`. `histogram` leaves out empty buckets. One response holds at most 10,000 buckets, nested up to 5 levels.
 - Aggregations and sorting use columns (doc values): numbers in a flat array with a presence bitmap, keywords as ordinals into a term list. The columns are built in memory when a segment is loaded or merged and are not stored separately on disk.
 - `from + size` is limited to 10,000, a search body to 1 MB and any other body to 32 MB.
-- Lowercasing is language-neutral: Turkish `I` becomes `i`, not `ı`. There is no stemming or Unicode normalization.
+- The `standard` analyzer lowercases without regard to language, so `I` becomes `i`, and does not stem. There is no Unicode normalization.
+- The `turkish` analyzer lowercases `I` to `ı` and `İ` to `i`, drops suffixes after an apostrophe (`Ankara'da`) and removes common noun suffixes. It is a small rule-based stemmer without a dictionary: verbs are not handled, words with one vowel only lose the plural (`evler` matches `ev`, `evde` does not), and genitives like `arabanın` are not reduced to `araba`. English words with a capital `I` are lowercased the Turkish way too.
+- The analyzer of a field cannot be changed after the index is created. `prefix` and `term` queries are not analyzed.
 - Numbers are 64-bit floats, so integers above 2^53 lose precision in the index (the stored source is unchanged).
 - Documents deleted or replaced after their segment was flushed never show up in results, but they still count in BM25 statistics and take disk space until their segment is merged. Scores can therefore change slightly after a merge.
 - The whole index is held in memory. A merge temporarily needs extra memory for the segments it combines.
@@ -222,3 +232,4 @@ docker run --rm --memory 3g -v "%cd%:/src:ro" -w /src golang:1.26 go test -race 
 6. Phrase queries and highlighting (done)
 7. Search page (done)
 8. Prefix and fuzzy search (done)
+9. Turkish analyzer (done)

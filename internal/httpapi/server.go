@@ -66,8 +66,8 @@ func (s *server) listIndexes(w http.ResponseWriter, r *http.Request) {
 	indexes := []object{}
 	for _, info := range s.engine.Indexes() {
 		properties := object{}
-		for name, typ := range info.Mapping {
-			properties[name] = object{"type": typ}
+		for name, field := range info.Mapping {
+			properties[name] = field
 		}
 		indexes = append(indexes, object{
 			"name": info.Name, "docs": info.Docs, "shards": info.Shards,
@@ -87,25 +87,19 @@ func (s *server) createIndex(w http.ResponseWriter, r *http.Request) {
 			Shards *int `json:"shards"`
 		} `json:"settings"`
 		Mappings struct {
-			Properties map[string]struct {
-				Type search.FieldType `json:"type"`
-			} `json:"properties"`
+			Properties search.Mapping `json:"properties"`
 		} `json:"mappings"`
 	}
 	if err := decodeStrict(body, &request); err != nil {
 		writeError(w, err)
 		return
 	}
-	mapping := map[string]search.FieldType{}
-	for name, property := range request.Mappings.Properties {
-		mapping[name] = property.Type
-	}
 	name := r.PathValue("index")
 	shards := 1
 	if request.Settings.Shards != nil {
 		shards = *request.Settings.Shards
 	}
-	if err := s.engine.CreateIndex(name, mapping, shards); err != nil {
+	if err := s.engine.CreateIndex(name, request.Mappings.Properties, shards); err != nil {
 		writeError(w, err)
 		return
 	}

@@ -14,6 +14,10 @@ type Analyzer interface {
 type StandardAnalyzer struct{}
 
 func (StandardAnalyzer) Analyze(text string) []Token {
+	return tokenize(text, unicode.ToLower)
+}
+
+func tokenize(text string, lower func(rune) rune) []Token {
 	var tokens []Token
 	var token []rune
 	start := 0
@@ -22,7 +26,7 @@ func (StandardAnalyzer) Analyze(text string) []Token {
 			if len(token) == 0 {
 				start = i
 			}
-			token = append(token, unicode.ToLower(r))
+			token = append(token, lower(r))
 			continue
 		}
 		if len(token) > 0 {
