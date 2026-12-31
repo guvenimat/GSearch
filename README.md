@@ -168,14 +168,15 @@ If a WAL write fails, the shard becomes read-only and writes to it return 503 un
 
 A document goes to the shard given by the FNV-1a hash of its ID. Each shard has its own WAL, segments, locks and merges. A search runs on all shards in parallel, and the partial hits and aggregations are combined. BM25 statistics are collected across all shards first, so scores and counts do not depend on the number of shards; only the order of equal scores can differ.
 
-Measured on a 16-thread desktop with 800,000 documents of 18 words, one segment per shard. Each cell shows the median latency of a single client and the throughput of 16 concurrent clients:
+Measured on a 16-thread desktop with 800,000 documents of 18 words, one segment per shard. Each cell shows the median latency of a single client and the throughput of 16 concurrent clients on the same machine, as the median of three runs. Throughput varied noticeably between runs:
 
 | | 1 shard | 2 shards | 4 shards | 8 shards |
 |---|---|---|---|---|
-| Bulk load | 7.1 s | 5.3 s | 3.8 s | 3.1 s |
-| `match`, common terms | 7.3 ms, 674/s | 5.0 ms, 890/s | 3.0 ms, 860/s | 2.0 ms, 769/s |
-| `terms` + `stats`, all documents | 13.4 ms, 230/s | 8.7 ms, 242/s | 5.9 ms, 246/s | 5.1 ms, 196/s |
-| `histogram`, all documents | 24.9 ms, 200/s | 14.0 ms, 198/s | 10.1 ms, 210/s | 6.1 ms, 185/s |
+| Bulk load | 7.6 s | 4.7 s | 4.3 s | 3.0 s |
+| `match`, common terms | 6.0 ms, 797/s | 4.2 ms, 947/s | 2.7 ms, 929/s | 1.6 ms, 992/s |
+| `match_phrase`, common terms | 6.3 ms, 1317/s | 5.0 ms, 714/s | 2.7 ms, 1357/s | 1.5 ms, 1151/s |
+| `terms` + `stats`, all documents | 12.4 ms, 241/s | 8.6 ms, 248/s | 6.1 ms, 228/s | 5.0 ms, 227/s |
+| `histogram`, all documents | 23.2 ms, 247/s | 14.2 ms, 175/s | 8.9 ms, 240/s | 6.1 ms, 225/s |
 
 Shards make loading and single heavy queries faster. When many clients already keep the CPU busy they add little or no throughput, and small indexes do not need them.
 
