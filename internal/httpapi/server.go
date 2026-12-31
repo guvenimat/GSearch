@@ -1,0 +1,341 @@
+package httpapi
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/guvenimat/gsearch/internal/search"
+)
+
+const (
+	maxBody       = 32 << 20
+	maxSearchBody = 1 << 20
+	defaultSize   = 10
+)
+
+type server struct {
+	engine *search.Engine
+}
+
+type object map[string]any
+
+func New(engine *search.Engine) http.Handler {
+	s := &server{engine: engine}
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /{index}", s.createIndex)
+	mux.HandleFunc("POST /{index}/_doc", s.addDoc)
+	mux.HandleFunc("PUT /{index}/_doc/{id}", s.putDoc)
+	mux.HandleFunc("GET /{index}/_doc/{id}", s.getDoc)
+	mux.HandleFunc("DELETE /{index}/_doc/{id}", s.deleteDoc)
+	mux.HandleFunc("POST /{index}/_bulk", s.bulk)
+	mux.HandleFunc("POST /{index}/_search", s.search)
+	for path, allow := range map[string]string{
+		"/{index}":           "PUT",
+		"/{index}/_doc":      "POST",
+		"/{index}/_doc/{id}": "GET, PUT, DELETE",
+		"/{index}/_bulk":     "POST",
+		"/{index}/_search":   "POST",
+	} {
+		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Allow", allow)
+			reason := fmt.Sprintf("method %s is not allowed here, use %s", r.Method, allow)
+			writeJSON(w, http.StatusMethodNotAllowed, errorBody(http.StatusMethodNotAllowed, "method_not_allowed", reason))
+		})
+	}
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusNotFound, errorBody(http.StatusNotFound, "route_not_found", "no such endpoint: "+r.URL.Path))
+	})
+	return mux
+}
+
+func (s *server) createIndex(w http.ResponseWriter, r *http.Request) {
+	body, ok := readBody(w, r, maxBody)
+	if !ok {
+		return
+	}
+	var request struct {
+		Mappings struct {
+			Properties map[string]struct {
+				Type search.FieldType `json:"type"`
+			} `json:"properties"`
+		} `json:"mappings"`
+	}
+	if err := decodeStrict(body, &request); err != nil {
+		writeError(w, err)
+		return
+	}
+	mapping := map[string]search.FieldType{}
+	for name, property := range request.Mappings.Properties {
+		mapping[name] = property.Type
+	}
+	name := r.PathValue("index")
+	if err := s.engine.CreateIndex(name, mapping); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, object{"acknowledged": true, "index": name})
+}
+
+func (s *server) addDoc(w http.ResponseWriter, r *http.Request) {
+	s.storeDoc(w, r, "")
+}
+
+func (s *server) putDoc(w http.ResponseWriter, r *http.Request) {
+	s.storeDoc(w, r, r.PathValue("id"))
+}
+
+func (s *server) storeDoc(w http.ResponseWriter, r *http.Request, id string) {
+	ix, ok := s.index(w, r)
+	if !ok {
+		return
+	}
+	body, ok := readBody(w, r, maxBody)
+	if !ok {
+		return
+	}
+	id, created, err := ix.Put(id, body)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	status, result := putOutcome(created)
+	writeJSON(w, status, object{"_index": r.PathValue("index"), "_id": id, "result": result})
+}
+
+func (s *server) getDoc(w http.ResponseWriter, r *http.Request) {
+	ix, ok := s.index(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	source, err := ix.Get(id)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, object{"_index": r.PathValue("index"), "_id": id, "found": true, "_source": source})
+}
+
+func (s *server) deleteDoc(w http.ResponseWriter, r *http.Request) {
+	ix, ok := s.index(w, r)
+	if !ok {
+		return
+	}
+	id := r.PathValue("id")
+	if err := ix.Delete(id); err != nil {
+		writeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, object{"_index": r.PathValue("index"), "_id": id, "result": "deleted"})
+}
+
+type bulkItem struct {
+	id     string
+	source []byte
+}
+
+func (s *server) bulk(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	ix, ok := s.index(w, r)
+	if !ok {
+		return
+	}
+	body, ok := readBody(w, r, maxBody)
+	if !ok {
+		return
+	}
+	items, err := parseBulk(body)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	failed := false
+	results := make([]object, 0, len(items))
+	for _, item := range items {
+		id, created, err := ix.Put(item.id, item.source)
+		if err != nil {
+			failed = true
+			status, kind := classify(err)
+			result := object{"status": status, "error": object{"type": kind, "reason": err.Error()}}
+			if item.id != "" {
+				result["_id"] = item.id
+			}
+			results = append(results, object{"index": result})
+			continue
+		}
+		status, result := putOutcome(created)
+		results = append(results, object{"index": object{"_id": id, "status": status, "result": result}})
+	}
+	writeJSON(w, http.StatusOK, object{"took": time.Since(start).Milliseconds(), "errors": failed, "items": results})
+}
+
+func parseBulk(body []byte) ([]bulkItem, error) {
+	var items []bulkItem
+	var action struct {
+		Index *struct {
+			ID string `json:"_id"`
+		} `json:"index"`
+	}
+	expectSource := false
+	number := 0
+	for line := range bytes.Lines(body) {
+		number++
+		line = bytes.TrimSpace(line)
+		if expectSource {
+			items = append(items, bulkItem{id: action.Index.ID, source: line})
+			expectSource = false
+			continue
+		}
+		if len(line) == 0 {
+			continue
+		}
+		action.Index = nil
+		if err := decodeStrict(line, &action); err != nil {
+			return nil, fmt.Errorf("bulk line %d: %w", number, err)
+		}
+		if action.Index == nil {
+			return nil, fmt.Errorf("bulk line %d: %w: expected {\"index\":{}} or {\"index\":{\"_id\":\"...\"}}", number, search.ErrInvalid)
+		}
+		expectSource = true
+	}
+	if expectSource {
+		return nil, fmt.Errorf("%w: last bulk action has no document line", search.ErrInvalid)
+	}
+	if len(items) == 0 {
+		return nil, fmt.Errorf("%w: bulk body is empty", search.ErrInvalid)
+	}
+	return items, nil
+}
+
+func (s *server) search(w http.ResponseWriter, r *http.Request) {
+	start := time.Now()
+	ix, ok := s.index(w, r)
+	if !ok {
+		return
+	}
+	body, ok := readBody(w, r, maxSearchBody)
+	if !ok {
+		return
+	}
+	request := struct {
+		Query json.RawMessage `json:"query"`
+		From  int             `json:"from"`
+		Size  int             `json:"size"`
+	}{Size: defaultSize}
+	if err := decodeStrict(body, &request); err != nil {
+		writeError(w, err)
+		return
+	}
+	if request.Query == nil {
+		writeError(w, fmt.Errorf("%w: \"query\" is required", search.ErrInvalid))
+		return
+	}
+	query, err := search.ParseQuery(request.Query)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	result, err := ix.Search(query, request.From, request.Size)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
+	hits := make([]object, 0, len(result.Hits))
+	for _, h := range result.Hits {
+		hits = append(hits, object{"_id": h.ID, "_score": h.Score, "_source": h.Source})
+	}
+	writeJSON(w, http.StatusOK, object{
+		"took": time.Since(start).Milliseconds(),
+		"hits": object{"total": result.Total, "max_score": result.MaxScore, "hits": hits},
+	})
+}
+
+func (s *server) index(w http.ResponseWriter, r *http.Request) (*search.Index, bool) {
+	ix, err := s.engine.Index(r.PathValue("index"))
+	if err != nil {
+		writeError(w, err)
+		return nil, false
+	}
+	return ix, true
+}
+
+func putOutcome(created bool) (int, string) {
+	if created {
+		return http.StatusCreated, "created"
+	}
+	return http.StatusOK, "updated"
+}
+
+func readBody(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
+	if err == nil {
+		return body, true
+	}
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		reason := fmt.Sprintf("request body is larger than %d bytes", limit)
+		writeJSON(w, http.StatusRequestEntityTooLarge, errorBody(http.StatusRequestEntityTooLarge, "body_too_large", reason))
+	} else {
+		writeError(w, fmt.Errorf("%w: could not read request body", search.ErrInvalid))
+	}
+	return nil, false
+}
+
+func decodeStrict(data []byte, target any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(target); err != nil {
+		if errors.Is(err, io.EOF) {
+			return fmt.Errorf("%w: JSON body is empty", search.ErrInvalid)
+		}
+		return fmt.Errorf("%w: malformed JSON body: %v", search.ErrInvalid, err)
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%w: unexpected data after the JSON body", search.ErrInvalid)
+	}
+	return nil
+}
+
+func classify(err error) (int, string) {
+	switch {
+	case errors.Is(err, search.ErrInvalid):
+		return http.StatusBadRequest, "invalid_request"
+	case errors.Is(err, search.ErrIndexNotFound):
+		return http.StatusNotFound, "index_not_found"
+	case errors.Is(err, search.ErrDocNotFound):
+		return http.StatusNotFound, "document_not_found"
+	case errors.Is(err, search.ErrIndexExists):
+		return http.StatusConflict, "index_already_exists"
+	}
+	return http.StatusInternalServerError, "internal_error"
+}
+
+func writeError(w http.ResponseWriter, err error) {
+	status, kind := classify(err)
+	reason := err.Error()
+	if status == http.StatusInternalServerError {
+		log.Printf("internal error: %v", err)
+		reason = "internal error"
+	}
+	writeJSON(w, status, errorBody(status, kind, reason))
+}
+
+func errorBody(status int, kind, reason string) object {
+	return object{"status": status, "error": object{"type": kind, "reason": reason}}
+}
+
+func writeJSON(w http.ResponseWriter, status int, body object) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(status)
+	encoder := json.NewEncoder(w)
+	encoder.SetEscapeHTML(false)
+	if err := encoder.Encode(body); err != nil {
+		log.Printf("write response: %v", err)
+	}
+}

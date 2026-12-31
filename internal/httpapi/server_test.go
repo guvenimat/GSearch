@@ -1,0 +1,137 @@
+package httpapi
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/guvenimat/gsearch/internal/search"
+)
+
+const mapping = `{"mappings":{"properties":{"title":{"type":"text"},"brand":{"type":"keyword"},"price":{"type":"number"}}}}`
+
+func call(t *testing.T, h http.Handler, method, path, body string, wantStatus int) map[string]any {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	h.ServeHTTP(recorder, httptest.NewRequest(method, path, strings.NewReader(body)))
+	if recorder.Code != wantStatus {
+		t.Fatalf("%s %s: status = %d, want %d, body %s", method, path, recorder.Code, wantStatus, recorder.Body)
+	}
+	var response map[string]any
+	if err := json.Unmarshal(recorder.Body.Bytes(), &response); err != nil {
+		t.Fatalf("%s %s: response is not JSON: %s", method, path, recorder.Body)
+	}
+	return response
+}
+
+func newServer(t *testing.T) http.Handler {
+	t.Helper()
+	h := New(search.NewEngine())
+	call(t, h, "PUT", "/products", mapping, 200)
+	return h
+}
+
+func TestDocumentLifecycle(t *testing.T) {
+	h := newServer(t)
+	created := call(t, h, "PUT", "/products/_doc/1", `{"title":"a <b> & c"}`, 201)
+	if created["result"] != "created" {
+		t.Errorf("result = %v", created["result"])
+	}
+	call(t, h, "PUT", "/products/_doc/1", `{"title":"new"}`, 200)
+	got := call(t, h, "GET", "/products/_doc/1", "", 200)
+	if got["_source"].(map[string]any)["title"] != "new" {
+		t.Errorf("source = %v", got["_source"])
+	}
+	call(t, h, "DELETE", "/products/_doc/1", "", 200)
+	call(t, h, "GET", "/products/_doc/1", "", 404)
+	call(t, h, "DELETE", "/products/_doc/1", "", 404)
+
+	generated := call(t, h, "POST", "/products/_doc", `{"title":"auto"}`, 201)
+	call(t, h, "GET", "/products/_doc/"+generated["_id"].(string), "", 200)
+}
+
+func TestBulkReportsEachItem(t *testing.T) {
+	h := newServer(t)
+	body := "{\"index\":{\"_id\":\"1\"}}\r\n{\"title\":\"red hat\"}\r\n" +
+		"{\"index\":{\"_id\":\"2\"}}\n{\"price\":\"cheap\"}\n" +
+		"{\"index\":{}}\n{\"title\":\"red shoe\"}"
+	response := call(t, h, "POST", "/products/_bulk", body, 200)
+	if response["errors"] != true {
+		t.Errorf("errors = %v", response["errors"])
+	}
+	want := []float64{201, 400, 201}
+	items := response["items"].([]any)
+	if len(items) != len(want) {
+		t.Fatalf("items = %v", items)
+	}
+	for i, item := range items {
+		if got := item.(map[string]any)["index"].(map[string]any)["status"]; got != want[i] {
+			t.Errorf("item %d status = %v, want %v", i, got, want[i])
+		}
+	}
+	found := call(t, h, "POST", "/products/_search", `{"query":{"match":{"title":"red"}}}`, 200)
+	if total := found["hits"].(map[string]any)["total"]; total != 2.0 {
+		t.Errorf("total = %v", total)
+	}
+}
+
+func TestMalformedBulkIndexesNothing(t *testing.T) {
+	h := newServer(t)
+	for _, body := range []string{
+		"",
+		"{\"index\":{\"_id\":\"1\"}}\n{\"title\":\"x\"}\n{\"delete\":{\"_id\":\"1\"}}\n",
+		"{\"index\":{\"_id\":\"1\"}}\n{\"title\":\"x\"}\n{\"index\":{}}\n",
+	} {
+		call(t, h, "POST", "/products/_bulk", body, 400)
+	}
+	call(t, h, "GET", "/products/_doc/1", "", 404)
+}
+
+func TestSearchResponseAndPaging(t *testing.T) {
+	h := newServer(t)
+	call(t, h, "PUT", "/products/_doc/1", `{"title":"red hat","price":5}`, 201)
+	call(t, h, "PUT", "/products/_doc/2", `{"title":"red red hat","price":9}`, 201)
+	response := call(t, h, "POST", "/products/_search", `{"query":{"match":{"title":"red"}},"from":1,"size":1}`, 200)
+	outer := response["hits"].(map[string]any)
+	hits := outer["hits"].([]any)
+	if outer["total"] != 2.0 || len(hits) != 1 {
+		t.Fatalf("hits = %v", outer)
+	}
+	hit := hits[0].(map[string]any)
+	if hit["_id"] != "1" || hit["_score"].(float64) >= outer["max_score"].(float64) {
+		t.Errorf("hit = %v, max_score = %v", hit, outer["max_score"])
+	}
+}
+
+func TestErrors(t *testing.T) {
+	h := newServer(t)
+	cases := []struct {
+		method, path, body string
+		status             int
+		kind               string
+	}{
+		{"PUT", "/products", mapping, 409, "index_already_exists"},
+		{"PUT", "/Bad", mapping, 400, "invalid_request"},
+		{"PUT", "/empty", `{}`, 400, "invalid_request"},
+		{"PUT", "/typo", `{"mapping":{}}`, 400, "invalid_request"},
+		{"POST", "/nope/_search", `{}`, 404, "index_not_found"},
+		{"POST", "/products/_search", ``, 400, "invalid_request"},
+		{"POST", "/products/_search", `{}`, 400, "invalid_request"},
+		{"POST", "/products/_search", `{"query":{"bool":{}}} x`, 400, "invalid_request"},
+		{"POST", "/products/_search", `{"query":{"bool":{}},"size":10001}`, 400, "invalid_request"},
+		{"POST", "/products/_search", strings.Repeat(" ", maxSearchBody+1), 413, "body_too_large"},
+		{"POST", "/products/_doc", `{"unknown":1}`, 400, "invalid_request"},
+		{"GET", "/products/_doc/9", ``, 404, "document_not_found"},
+		{"GET", "/products/_search", ``, 405, "method_not_allowed"},
+		{"GET", "/products/_nothing", ``, 404, "route_not_found"},
+	}
+	for _, c := range cases {
+		response := call(t, h, c.method, c.path, c.body, c.status)
+		detail := response["error"].(map[string]any)
+		if detail["type"] != c.kind || detail["reason"] == "" {
+			t.Errorf("%s %s: error = %v, want type %s", c.method, c.path, detail, c.kind)
+		}
+	}
+}
