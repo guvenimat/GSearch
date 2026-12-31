@@ -18,18 +18,23 @@ import (
 
 func main() {
 	addr := flag.String("addr", "127.0.0.1:9200", "listen address")
+	data := flag.String("data", "data", "data directory")
 	flag.Parse()
 
-	server := &http.Server{
-		Handler:           httpapi.New(search.NewEngine()),
-		ReadHeaderTimeout: 5 * time.Second,
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	listener, err := net.Listen("tcp", *addr)
 	if err != nil {
 		log.Fatal(err)
+	}
+	engine, err := search.Open(*data)
+	if err != nil {
+		log.Fatal(err)
+	}
+	server := &http.Server{
+		Handler:           httpapi.New(engine),
+		ReadHeaderTimeout: 5 * time.Second,
 	}
 	log.Printf("GSearch listening on http://%s", listener.Addr())
 	failed := make(chan error, 1)
@@ -46,6 +51,9 @@ func main() {
 		defer cancel()
 		if err := server.Shutdown(shutdown); err != nil {
 			log.Printf("shutdown: %v", err)
+		}
+		if err := engine.Close(); err != nil {
+			log.Fatal(err)
 		}
 	}
 }

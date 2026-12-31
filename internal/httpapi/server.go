@@ -135,11 +135,6 @@ func (s *server) deleteDoc(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, object{"_index": r.PathValue("index"), "_id": id, "result": "deleted"})
 }
 
-type bulkItem struct {
-	id     string
-	source []byte
-}
-
 func (s *server) bulk(w http.ResponseWriter, r *http.Request) {
 	start := time.Now()
 	ix, ok := s.index(w, r)
@@ -155,28 +150,33 @@ func (s *server) bulk(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
+	outcomes, err := ix.PutMany(items)
+	if err != nil {
+		writeError(w, err)
+		return
+	}
 	failed := false
-	results := make([]object, 0, len(items))
-	for _, item := range items {
-		id, created, err := ix.Put(item.id, item.source)
-		if err != nil {
-			failed = true
-			status, kind := classify(err)
-			result := object{"status": status, "error": object{"type": kind, "reason": err.Error()}}
-			if item.id != "" {
-				result["_id"] = item.id
-			}
-			results = append(results, object{"index": result})
-			continue
+	results := make([]object, 0, len(outcomes))
+	for _, outcome := range outcomes {
+		item := object{}
+		if outcome.ID != "" {
+			item["_id"] = outcome.ID
 		}
-		status, result := putOutcome(created)
-		results = append(results, object{"index": object{"_id": id, "status": status, "result": result}})
+		if outcome.Err != nil {
+			failed = true
+			status, kind := classify(outcome.Err)
+			item["status"] = status
+			item["error"] = object{"type": kind, "reason": outcome.Err.Error()}
+		} else {
+			item["status"], item["result"] = putOutcome(outcome.Created)
+		}
+		results = append(results, object{"index": item})
 	}
 	writeJSON(w, http.StatusOK, object{"took": time.Since(start).Milliseconds(), "errors": failed, "items": results})
 }
 
-func parseBulk(body []byte) ([]bulkItem, error) {
-	var items []bulkItem
+func parseBulk(body []byte) ([]search.Doc, error) {
+	var items []search.Doc
 	var action struct {
 		Index *struct {
 			ID string `json:"_id"`
@@ -188,7 +188,7 @@ func parseBulk(body []byte) ([]bulkItem, error) {
 		number++
 		line = bytes.TrimSpace(line)
 		if expectSource {
-			items = append(items, bulkItem{id: action.Index.ID, source: line})
+			items = append(items, search.Doc{ID: action.Index.ID, Source: line})
 			expectSource = false
 			continue
 		}
@@ -312,6 +312,8 @@ func classify(err error) (int, string) {
 		return http.StatusNotFound, "document_not_found"
 	case errors.Is(err, search.ErrIndexExists):
 		return http.StatusConflict, "index_already_exists"
+	case errors.Is(err, search.ErrReadOnly):
+		return http.StatusServiceUnavailable, "index_read_only"
 	}
 	return http.StatusInternalServerError, "internal_error"
 }

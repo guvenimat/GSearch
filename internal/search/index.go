@@ -2,10 +2,13 @@ package search
 
 import (
 	"bytes"
-	"cmp"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"sync"
 )
@@ -18,107 +21,320 @@ const (
 	Number  FieldType = "number"
 )
 
-const maxIDLength = 512
+const (
+	maxIDLength       = 512
+	defaultFlushBytes = 16 << 20
+)
 
-type Posting struct {
-	Doc uint32
-	TF  uint32
-}
-
-type numEntry struct {
-	doc   uint32
-	value float64
-}
-
-type field struct {
-	typ      FieldType
-	postings map[string][]Posting
-	lengths  []uint32
-	totalLen int
-	docCount int
-	numbers  []numEntry
-}
-
-type document struct {
-	id     string
-	source json.RawMessage
+type location struct {
+	segment *segment
+	doc     uint32
 }
 
 type Index struct {
-	analyzer Analyzer
-	mu       sync.RWMutex
-	fields   map[string]*field
-	docs     []document
-	ids      map[string]uint32
+	analyzer   Analyzer
+	dir        string
+	mapping    map[string]FieldType
+	flushBytes int64
+
+	writeMu  sync.Mutex
+	manifest manifest
+	wal      *wal
+	flushAt  int64
+	readOnly bool
+
+	mu     sync.RWMutex
+	frozen []*segment
+	active *segment
+	ids    map[string]location
 }
 
-type fieldValue struct {
-	field  *field
-	terms  map[string]uint32
-	length uint32
-	number float64
+type Doc struct {
+	ID     string
+	Source []byte
 }
 
-func newIndex(mapping map[string]FieldType, analyzer Analyzer) (*Index, error) {
+type PutResult struct {
+	ID      string
+	Created bool
+	Err     error
+}
+
+func validateMapping(mapping map[string]FieldType) error {
 	if len(mapping) == 0 {
-		return nil, fmt.Errorf("%w: mapping must define at least one field", ErrInvalid)
+		return fmt.Errorf("%w: mapping must define at least one field", ErrInvalid)
 	}
-	ix := &Index{analyzer: analyzer, fields: map[string]*field{}, ids: map[string]uint32{}}
 	for name, typ := range mapping {
 		if name == "" {
-			return nil, fmt.Errorf("%w: field name must not be empty", ErrInvalid)
+			return fmt.Errorf("%w: field name must not be empty", ErrInvalid)
 		}
 		switch typ {
 		case Text, Keyword, Number:
-			ix.fields[name] = &field{typ: typ, postings: map[string][]Posting{}}
 		default:
-			return nil, fmt.Errorf("%w: field %q has unknown type %q, expected text, keyword or number", ErrInvalid, name, typ)
+			return fmt.Errorf("%w: field %q has unknown type %q, expected text, keyword or number", ErrInvalid, name, typ)
 		}
+	}
+	return nil
+}
+
+func createIndex(dir string, mapping map[string]FieldType, flushBytes int64) (*Index, error) {
+	if err := validateMapping(mapping); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	m := manifest{Version: manifestVersion, Mapping: mapping}
+	m.WAL = m.nextFile("wal")
+	w, err := createWAL(filepath.Join(dir, m.WAL))
+	if err != nil {
+		return nil, err
+	}
+	err = writeManifest(dir, m)
+	if err == nil {
+		err = errors.Join(syncDir(dir), syncDir(filepath.Dir(dir)))
+	}
+	if err = errors.Join(err, w.file.Close()); err != nil {
+		return nil, err
+	}
+	return openIndex(dir, flushBytes)
+}
+
+func openIndex(dir string, flushBytes int64) (*Index, error) {
+	m, err := readManifest(dir)
+	if err != nil {
+		return nil, err
+	}
+	if err := removeOrphans(dir, m); err != nil {
+		return nil, err
+	}
+	ix := &Index{
+		analyzer:   StandardAnalyzer{},
+		dir:        dir,
+		mapping:    m.Mapping,
+		flushBytes: flushBytes,
+		flushAt:    flushBytes,
+		manifest:   m,
+		active:     newSegment(m.Mapping),
+		ids:        map[string]location{},
+	}
+	for _, entry := range m.Segments {
+		data, err := os.ReadFile(filepath.Join(dir, entry.File))
+		if err != nil {
+			return nil, err
+		}
+		s, err := decodeSegment(data)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", entry.File, err)
+		}
+		s.file = entry.File
+		s.applyDeadBits(entry.Dead)
+		for doc := range s.docs {
+			if s.live(uint32(doc)) {
+				ix.ids[s.docs[doc].id] = location{segment: s, doc: uint32(doc)}
+			}
+		}
+		ix.frozen = append(ix.frozen, s)
+	}
+	w, ops, dropped, err := openWAL(filepath.Join(dir, m.WAL))
+	if err != nil {
+		return nil, err
+	}
+	if dropped > 0 {
+		log.Printf("%s: dropped %d bytes of incomplete data at the end of the WAL", dir, dropped)
+	}
+	ix.wal = w
+	for _, op := range ops {
+		if op.kind == opDelete {
+			ix.applyDelete(op.id)
+			continue
+		}
+		values, err := ix.parse(op.source)
+		if err != nil {
+			w.file.Close()
+			return nil, fmt.Errorf("replay document %q: %w", op.id, err)
+		}
+		ix.applyPut(op.id, bytes.Clone(op.source), values)
 	}
 	return ix, nil
 }
 
 func (ix *Index) Put(id string, source []byte) (string, bool, error) {
-	if len(id) > maxIDLength {
-		return "", false, fmt.Errorf("%w: document id is longer than %d bytes", ErrInvalid, maxIDLength)
-	}
-	values, err := ix.parse(source)
+	results, err := ix.PutMany([]Doc{{ID: id, Source: source}})
 	if err != nil {
 		return "", false, err
 	}
-	if id == "" {
-		id = rand.Text()
-	}
-	source = bytes.Clone(source)
+	return results[0].ID, results[0].Created, results[0].Err
+}
 
-	ix.mu.Lock()
-	defer ix.mu.Unlock()
-	old, exists := ix.ids[id]
-	if exists {
-		ix.remove(old)
+func (ix *Index) PutMany(docs []Doc) ([]PutResult, error) {
+	results := make([]PutResult, len(docs))
+	parsed := make([][]fieldValue, len(docs))
+	ops := make([]operation, 0, len(docs))
+	for i, doc := range docs {
+		results[i].ID = doc.ID
+		if len(doc.ID) > maxIDLength {
+			results[i].Err = fmt.Errorf("%w: document id is longer than %d bytes", ErrInvalid, maxIDLength)
+			continue
+		}
+		if parsed[i], results[i].Err = ix.parse(doc.Source); results[i].Err != nil {
+			continue
+		}
+		if doc.ID == "" {
+			results[i].ID = rand.Text()
+		}
+		ops = append(ops, operation{kind: opPut, id: results[i].ID, source: doc.Source})
 	}
-	ix.add(id, source, values)
-	return id, !exists, nil
+	if len(ops) == 0 {
+		return results, nil
+	}
+
+	ix.writeMu.Lock()
+	defer ix.writeMu.Unlock()
+	if err := ix.log(ops); err != nil {
+		return nil, err
+	}
+	for i, doc := range docs {
+		if results[i].Err == nil {
+			results[i].Created = ix.applyPut(results[i].ID, bytes.Clone(doc.Source), parsed[i])
+		}
+	}
+	ix.flushIfFull()
+	return results, nil
 }
 
 func (ix *Index) Get(id string) (json.RawMessage, error) {
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
-	doc, ok := ix.ids[id]
+	at, ok := ix.ids[id]
 	if !ok {
 		return nil, fmt.Errorf("%w: %q", ErrDocNotFound, id)
 	}
-	return ix.docs[doc].source, nil
+	return at.segment.docs[at.doc].source, nil
 }
 
 func (ix *Index) Delete(id string) error {
-	ix.mu.Lock()
-	defer ix.mu.Unlock()
-	doc, ok := ix.ids[id]
-	if !ok {
+	ix.writeMu.Lock()
+	defer ix.writeMu.Unlock()
+	if _, ok := ix.ids[id]; !ok {
 		return fmt.Errorf("%w: %q", ErrDocNotFound, id)
 	}
-	ix.remove(doc)
+	if err := ix.log([]operation{{kind: opDelete, id: id}}); err != nil {
+		return err
+	}
+	ix.applyDelete(id)
+	ix.flushIfFull()
+	return nil
+}
+
+func (ix *Index) close() error {
+	ix.writeMu.Lock()
+	defer ix.writeMu.Unlock()
+	var err error
+	if !ix.readOnly && !ix.wal.empty() {
+		err = ix.flush()
+	}
+	ix.readOnly = true
+	return errors.Join(err, ix.wal.file.Close())
+}
+
+func (ix *Index) log(ops []operation) error {
+	if ix.readOnly {
+		return ErrReadOnly
+	}
+	if err := ix.wal.append(ops); err != nil {
+		ix.fail("write WAL", err)
+		return ErrReadOnly
+	}
+	return nil
+}
+
+func (ix *Index) fail(action string, err error) {
+	log.Printf("%s: %s: %v; index is now read-only", ix.dir, action, err)
+	ix.readOnly = true
+}
+
+func (ix *Index) applyPut(id string, source json.RawMessage, values []fieldValue) bool {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	replaced := ix.drop(id)
+	ix.ids[id] = location{segment: ix.active, doc: ix.active.add(id, source, values)}
+	return !replaced
+}
+
+func (ix *Index) applyDelete(id string) {
+	ix.mu.Lock()
+	defer ix.mu.Unlock()
+	ix.drop(id)
+}
+
+func (ix *Index) drop(id string) bool {
+	at, ok := ix.ids[id]
+	if !ok {
+		return false
+	}
+	if at.segment == ix.active {
+		values, err := ix.parse(at.segment.docs[at.doc].source)
+		if err != nil {
+			panic(fmt.Sprintf("stored document %q no longer parses: %v", id, err))
+		}
+		at.segment.remove(at.doc, values)
+	} else {
+		at.segment.markDead(at.doc)
+	}
+	delete(ix.ids, id)
+	return true
+}
+
+func (ix *Index) flushIfFull() {
+	if ix.wal.size < ix.flushAt || ix.readOnly {
+		return
+	}
+	if err := ix.flush(); err != nil {
+		log.Printf("%s: flush: %v; keeping the current WAL", ix.dir, err)
+		ix.flushAt = ix.wal.size + ix.flushBytes
+	}
+}
+
+func (ix *Index) flush() error {
+	next := ix.manifest
+	next.Segments = nil
+	for _, s := range ix.frozen {
+		next.Segments = append(next.Segments, segmentEntry{File: s.file, Dead: s.deadBits()})
+	}
+	frozen := ix.frozen
+	if ix.active.liveCount() > 0 {
+		file := next.nextFile("seg")
+		if err := replaceFile(filepath.Join(ix.dir, file), encodeSegment(ix.active)); err != nil {
+			return err
+		}
+		ix.active.file = file
+		next.Segments = append(next.Segments, segmentEntry{File: file})
+		frozen = append(slices.Clone(frozen), ix.active)
+	}
+	next.WAL = next.nextFile("wal")
+	w, err := createWAL(filepath.Join(ix.dir, next.WAL))
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(syncDir(ix.dir), writeManifest(ix.dir, next)); err != nil {
+		w.file.Close()
+		return err
+	}
+	if err := syncDir(ix.dir); err != nil {
+		w.file.Close()
+		ix.fail("sync directory", err)
+		return err
+	}
+
+	old, oldFile := ix.wal, ix.manifest.WAL
+	ix.wal, ix.manifest, ix.flushAt = w, next, ix.flushBytes
+	ix.mu.Lock()
+	ix.frozen = frozen
+	ix.active = newSegment(ix.mapping)
+	ix.mu.Unlock()
+	old.file.Close()
+	removeFile(filepath.Join(ix.dir, oldFile))
 	return nil
 }
 
@@ -132,15 +348,15 @@ func (ix *Index) parse(source []byte) ([]fieldValue, error) {
 	}
 	values := make([]fieldValue, 0, len(raw))
 	for name, value := range raw {
-		f, ok := ix.fields[name]
+		typ, ok := ix.mapping[name]
 		if !ok {
 			return nil, fmt.Errorf("%w: field %q is not in the mapping", ErrInvalid, name)
 		}
 		if value == nil {
 			continue
 		}
-		fv := fieldValue{field: f}
-		if f.typ == Number {
+		fv := fieldValue{name: name}
+		if typ == Number {
 			n, ok := value.(float64)
 			if !ok {
 				return nil, fmt.Errorf("%w: field %q expects a number", ErrInvalid, name)
@@ -152,7 +368,7 @@ func (ix *Index) parse(source []byte) ([]fieldValue, error) {
 				return nil, fmt.Errorf("%w: field %q expects a string", ErrInvalid, name)
 			}
 			tokens := []string{s}
-			if f.typ == Text {
+			if typ == Text {
 				tokens = ix.analyzer.Analyze(s)
 			}
 			fv.length = uint32(len(tokens))
@@ -164,66 +380,4 @@ func (ix *Index) parse(source []byte) ([]fieldValue, error) {
 		values = append(values, fv)
 	}
 	return values, nil
-}
-
-func (ix *Index) add(id string, source json.RawMessage, values []fieldValue) {
-	doc := uint32(len(ix.docs))
-	ix.docs = append(ix.docs, document{id: id, source: source})
-	ix.ids[id] = doc
-	for _, f := range ix.fields {
-		if f.typ == Text {
-			f.lengths = append(f.lengths, 0)
-		}
-	}
-	for _, v := range values {
-		f := v.field
-		if f.typ == Number {
-			f.numbers = append(f.numbers, numEntry{doc: doc, value: v.number})
-			continue
-		}
-		for term, tf := range v.terms {
-			f.postings[term] = append(f.postings[term], Posting{Doc: doc, TF: tf})
-		}
-		if v.length > 0 {
-			f.docCount++
-			f.totalLen += int(v.length)
-		}
-		if f.typ == Text {
-			f.lengths[doc] = v.length
-		}
-	}
-}
-
-func (ix *Index) remove(doc uint32) {
-	old := ix.docs[doc]
-	values, err := ix.parse(old.source)
-	if err != nil {
-		panic(fmt.Sprintf("stored document %q no longer parses: %v", old.id, err))
-	}
-	for _, v := range values {
-		f := v.field
-		if f.typ == Number {
-			i, _ := slices.BinarySearchFunc(f.numbers, doc, func(e numEntry, d uint32) int { return cmp.Compare(e.doc, d) })
-			f.numbers = slices.Delete(f.numbers, i, i+1)
-			continue
-		}
-		for term := range v.terms {
-			list := f.postings[term]
-			if len(list) == 1 {
-				delete(f.postings, term)
-				continue
-			}
-			i, _ := slices.BinarySearchFunc(list, doc, func(p Posting, d uint32) int { return cmp.Compare(p.Doc, d) })
-			f.postings[term] = slices.Delete(list, i, i+1)
-		}
-		if v.length > 0 {
-			f.docCount--
-			f.totalLen -= int(v.length)
-		}
-		if f.typ == Text {
-			f.lengths[doc] = 0
-		}
-	}
-	delete(ix.ids, old.id)
-	ix.docs[doc] = document{}
 }
