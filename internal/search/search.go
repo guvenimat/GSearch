@@ -206,7 +206,7 @@ func (s segmentSearcher) runMatch(q *MatchQuery) ([]hit, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: field %q expects a string", ErrInvalid, q.Field)
 	}
-	tokens := []Token{{Term: text}}
+	tokens := []Token{{Term: text, End: len(text)}}
 	if f.typ == Text {
 		tokens = s.mapping[q.Field].analyzer().Analyze(text)
 	}
@@ -221,7 +221,7 @@ func (s segmentSearcher) runMatch(q *MatchQuery) ([]hit, error) {
 		var matches []hit
 		if q.Prefix && i == len(tokens)-1 {
 			matches = s.scorePrefix(f, token.Term)
-		} else if edits := q.edits(token.Term); edits > 0 {
+		} else if edits := q.edits(token.Term, text[token.Start:token.End]); edits > 0 {
 			matches = s.scoreSimilar(q.Field, token.Term, edits)
 		} else {
 			matches = s.scoreTerm(q.Field, token.Term)

@@ -110,7 +110,8 @@ func (h *highlighter) collect(q Query) {
 	case q.Match != nil && q.Match.Field == h.field:
 		text, _ := q.Match.Value.(string)
 		var terms []string
-		for _, token := range h.analyzer.Analyze(text) {
+		tokens := h.analyzer.Analyze(text)
+		for _, token := range tokens {
 			terms = append(terms, token.Term)
 		}
 		if q.Match.Phrase {
@@ -120,7 +121,7 @@ func (h *highlighter) collect(q Query) {
 		for i := range terms {
 			if q.Match.Prefix && i == len(terms)-1 {
 				h.prefixes = append(h.prefixes, terms[i])
-			} else if edits := q.Match.edits(terms[i]); edits > 0 {
+			} else if edits := q.Match.edits(terms[i], text[tokens[i].Start:tokens[i].End]); edits > 0 {
 				h.fuzzy = append(h.fuzzy, newFuzzyMatcher(terms[i], edits))
 			} else {
 				h.add(terms[i : i+1])

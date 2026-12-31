@@ -157,3 +157,33 @@ func TestInvalidAnalyzers(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestAutoFuzzinessUsesTheTypedWord(t *testing.T) {
+	t.Parallel()
+	q := &MatchQuery{Fuzziness: autoFuzziness}
+	for _, c := range []struct {
+		term, word string
+		want       int
+	}{
+		{"im", "im", 0}, {"shoes", "shoes", 1}, {"runing", "runing", 2},
+		{"ramtu", "ramtular", 2}, {"ev", "evlerimizden", 0}, {"okul", "okullardan", 1},
+	} {
+		if got := q.edits(c.term, c.word); got != c.want {
+			t.Errorf("edits(%q, %q) = %d, want %d", c.term, c.word, got, c.want)
+		}
+	}
+	dir := t.TempDir()
+	if err := createShard(dir, Mapping{"title": {Type: Text, Analyzer: turkishAnalyzer}}); err != nil {
+		t.Fatal(err)
+	}
+	ix := reopen(t, dir)
+	put(t, ix, "1", `{"title":"Taze armutlar"}`)
+	parsed, err := ParseQuery([]byte(`{"match":{"title":{"query":"taze ramtular","operator":"and","fuzziness":"auto"}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := ix.Search(SearchRequest{Query: parsed, Size: 1, Highlight: &Highlight{Fields: []string{"title"}, Pre: "[", Post: "]"}})
+	if err != nil || len(result.Hits) != 1 || result.Hits[0].Highlights["title"] != "[Taze] [armutlar]" {
+		t.Errorf("result = %+v, err = %v", result, err)
+	}
+}

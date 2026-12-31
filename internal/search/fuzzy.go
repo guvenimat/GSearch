@@ -39,7 +39,7 @@ type similarTerms struct {
 	stats termStats
 }
 
-func (q *MatchQuery) edits(term string) int {
+func (q *MatchQuery) edits(term, word string) int {
 	length := utf8.RuneCountInString(term)
 	switch {
 	case length > maxFuzzyLength:
@@ -48,7 +48,7 @@ func (q *MatchQuery) edits(term string) int {
 		return q.Fuzziness
 	case length < 3:
 		return 0
-	case length < 6:
+	case length < 5 || utf8.RuneCountInString(word) < 6:
 		return 1
 	}
 	return 2
