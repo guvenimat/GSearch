@@ -117,16 +117,10 @@ func openShard(dir string, flushBytes int64) (*shard, error) {
 	}
 	sh.ctx, sh.cancel = context.WithCancel(context.Background())
 	for _, entry := range m.Segments {
-		data, err := os.ReadFile(filepath.Join(dir, entry.File))
-		if err != nil {
-			return nil, err
-		}
-		s, err := decodeSegment(data)
+		s, err := sh.loadSegment(entry.File)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", entry.File, err)
 		}
-		s.file = entry.File
-		s.size = int64(len(data))
 		s.applyDeadBits(entry.Dead)
 		for doc := range s.docs {
 			if s.live(uint32(doc)) {
@@ -156,6 +150,49 @@ func openShard(dir string, flushBytes int64) (*shard, error) {
 		sh.applyPut(op.id, bytes.Clone(op.source), values)
 	}
 	return sh, nil
+}
+
+func (sh *shard) loadSegment(file string) (*segment, error) {
+	path := filepath.Join(sh.dir, file)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var s *segment
+	if isOldSegment(data) {
+		if s, err = sh.reindexSegment(data); err != nil {
+			return nil, err
+		}
+		data = encodeSegment(s)
+		if err := replaceFile(path, data); err != nil {
+			return nil, fmt.Errorf("upgrade segment: %w", err)
+		}
+		log.Printf("%s: upgraded to the current segment format", path)
+	} else if s, err = decodeSegment(data); err != nil {
+		return nil, err
+	}
+	s.file = file
+	s.size = int64(len(data))
+	return s, nil
+}
+
+func (sh *shard) reindexSegment(data []byte) (*segment, error) {
+	docs, err := decodeOldDocuments(data)
+	if err != nil {
+		return nil, err
+	}
+	s := newSegment(sh.mapping)
+	for _, d := range docs {
+		var values []fieldValue
+		if d.source != nil {
+			if values, err = sh.parse(d.source); err != nil {
+				return nil, fmt.Errorf("reindex document %q: %w", d.id, err)
+			}
+		}
+		s.add(d.id, d.source, values)
+	}
+	s.dropOrdinalLookup()
+	return s, nil
 }
 
 func (sh *shard) putMany(docs []Doc) []PutResult {
@@ -314,9 +351,7 @@ func (sh *shard) flush() error {
 	old, oldFile := sh.wal, sh.manifest.WAL
 	sh.wal, sh.manifest, sh.flushAt = w, next, sh.flushBytes
 	sh.mu.Lock()
-	for _, f := range sh.active.fields {
-		f.ordOf = nil
-	}
+	sh.active.dropOrdinalLookup()
 	sh.frozen = frozen
 	sh.active = newSegment(sh.mapping)
 	sh.mu.Unlock()
@@ -355,14 +390,14 @@ func (sh *shard) parse(source []byte) ([]fieldValue, error) {
 			if !ok {
 				return nil, fmt.Errorf("%w: field %q expects a string", ErrInvalid, name)
 			}
-			tokens := []string{s}
-			if typ == Text {
-				tokens = sh.analyzer.Analyze(s)
-			}
-			fv.length = uint32(len(tokens))
-			fv.terms = make(map[string]uint32, len(tokens))
-			for _, token := range tokens {
-				fv.terms[token]++
+			if typ == Keyword {
+				fv.terms = []string{s}
+			} else {
+				tokens := sh.analyzer.Analyze(s)
+				fv.terms = make([]string, len(tokens))
+				for i, token := range tokens {
+					fv.terms[i] = token.Term
+				}
 			}
 		}
 		values = append(values, fv)

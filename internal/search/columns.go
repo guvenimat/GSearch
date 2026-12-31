@@ -65,3 +65,9 @@ func (f *field) buildOrdinals(docs int) {
 		}
 	}
 }
+
+func (s *segment) dropOrdinalLookup() {
+	for _, f := range s.fields {
+		f.ordOf = nil
+	}
+}

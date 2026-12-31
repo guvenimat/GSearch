@@ -2,7 +2,7 @@
 
 A small single-node, Elasticsearch-style search engine written in Go with only the standard library. The inverted index, BM25 ranking and query execution are implemented from scratch.
 
-All five planned stages are done. Search supports full-text ranking, filters, sorting and aggregations. Writes go to a write-ahead log, indexes are flushed to immutable segment files that are merged in the background, and a crashed server recovers on restart. An index can be split into shards that are written and searched in parallel.
+Search supports full-text ranking, exact phrases, highlighting, filters, sorting and aggregations. Writes go to a write-ahead log, indexes are flushed to immutable segment files that are merged in the background, and a crashed server recovers on restart. An index can be split into shards that are written and searched in parallel.
 
 ## Setup
 
@@ -23,7 +23,7 @@ The server listens on `127.0.0.1:9200`. Data is kept in `data` under the current
 - `PUT /{index}/_doc/{id}`: add or replace a document
 - `GET /{index}/_doc/{id}`, `DELETE /{index}/_doc/{id}`
 - `POST /{index}/_bulk`: NDJSON, `index` actions only, one result per item
-- `POST /{index}/_search`: `match`, `term`, `range`, `bool`, with `from`, `size`, `sort` and `aggs`
+- `POST /{index}/_search`: `match`, `match_phrase`, `term`, `range`, `bool`, with `from`, `size`, `sort`, `aggs` and `highlight`
 - `POST /{index}/_forcemerge`: merge everything into one segment and wait for it
 
 ## Examples for Windows cmd
@@ -63,6 +63,18 @@ curl -s -X DELETE http://127.0.0.1:9200/products/_doc/6
 ```bat
 curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"match\":{\"title\":\"red shoes\"}}}"
 curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"match\":{\"title\":{\"query\":\"red shoes\",\"operator\":\"and\"}}}}"
+```
+
+`match_phrase` finds the words next to each other and in the same order:
+
+```bat
+curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"match_phrase\":{\"title\":\"running shoes\"}}}"
+```
+
+`highlight` returns the listed text fields with the matching words marked. The default tags are `<em>` and `</em>`:
+
+```bat
+curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"match\":{\"title\":\"red shoes\"}},\"highlight\":{\"fields\":{\"title\":{}},\"pre_tag\":\"[\",\"post_tag\":\"]\"}}"
 ```
 
 `term` looks up the exact value:
@@ -119,12 +131,14 @@ curl -s -X POST http://127.0.0.1:9200/products/_doc -d "{\"colour\":\"red\"}"
 Each index has its own directory with `index.json`, which holds the number of shards, and one directory per shard:
 
 - `NNNNNN.wal`: the write-ahead log. Every record has a length and a CRC32. A write is synced to disk before it is applied and acknowledged; a bulk request is synced once.
-- `NNNNNN.seg`: an immutable segment with documents, delta-encoded posting lists, field lengths and numbers, followed by a CRC32.
+- `NNNNNN.seg`: an immutable segment with documents, delta-encoded posting lists with word positions, field lengths and numbers, followed by a CRC32.
 - `manifest.json`: the mapping, the live segments with their deleted documents, and the current WAL. It is replaced atomically by renaming.
 
 When the WAL reaches 16 MB, or on a clean shutdown, the in-memory part becomes a new segment and a new WAL starts. Searches keep running during the disk writes. On startup the segments are loaded into memory and the WAL is replayed; an incomplete record at its end is cut off. A segment with a wrong checksum stops the server from starting instead of returning wrong results.
 
 Segments are merged in the background, one merge at a time per shard. Four segments of similar size become one, and a segment with more than 30% deleted documents is rewritten on its own. Searches and writes continue while the new file is built; documents deleted in the meantime are marked in the new segment before it goes live. A crash during a merge leaves the old segments in use.
+
+Segments written before word positions were added are reindexed from their stored documents on the first start and replaced one by one. Older versions of the server cannot open the data directory after that.
 
 If a WAL write fails, the shard becomes read-only and writes to it return 503 until the server is restarted. Other shards keep working.
 
@@ -147,6 +161,8 @@ Shards make loading and single heavy queries faster. When many clients already k
 
 - Fields missing from the mapping are rejected with 400. Arrays, booleans and nested objects are not supported; `null` is stored but not indexed.
 - BM25 uses `k1=1.2`, `b=0.75`. Length normalization applies to `text` only. Number `term` and `range` matches score 1.
+- A phrase is scored like a single word: its frequency is the number of times it occurs, and its IDF is the sum of the IDFs of its words. There is no `slop`.
+- `highlight` returns the whole field, not fragments, and does not escape HTML in the text. Escape it before showing it on a page. Words from `must_not` are never marked.
 - `should` needs at least one match when there is no `must` or `filter`; otherwise it only adds score.
 - `terms` counts are exact and sorted by count, then key; documents outside the returned buckets are in `sum_other_doc_count`. `histogram` leaves out empty buckets. One response holds at most 10,000 buckets, nested up to 5 levels.
 - Aggregations and sorting use columns (doc values): numbers in a flat array with a presence bitmap, keywords as ordinals into a term list. The columns are built in memory when a segment is loaded or merged and are not stored separately on disk.
@@ -178,3 +194,4 @@ docker run --rm --memory 3g -v "%cd%:/src:ro" -w /src golang:1.26 go test -race 
 3. Background segment merging (done)
 4. Doc values and aggregations (done)
 5. Sharding on one machine and parallel search (done)
+6. Phrase queries and highlighting (done)

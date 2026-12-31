@@ -230,11 +230,12 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	request := struct {
-		Query json.RawMessage `json:"query"`
-		Sort  json.RawMessage `json:"sort"`
-		Aggs  json.RawMessage `json:"aggs"`
-		From  int             `json:"from"`
-		Size  int             `json:"size"`
+		Query     json.RawMessage `json:"query"`
+		Sort      json.RawMessage `json:"sort"`
+		Aggs      json.RawMessage `json:"aggs"`
+		Highlight json.RawMessage `json:"highlight"`
+		From      int             `json:"from"`
+		Size      int             `json:"size"`
 	}{Size: defaultSize}
 	if err := decodeStrict(body, &request); err != nil {
 		writeError(w, err)
@@ -251,6 +252,9 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	if err == nil && request.Aggs != nil {
 		command.Aggs, err = search.ParseAggregations(request.Aggs)
 	}
+	if err == nil && request.Highlight != nil {
+		command.Highlight, err = search.ParseHighlight(request.Highlight)
+	}
 	if err != nil {
 		writeError(w, err)
 		return
@@ -265,6 +269,9 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		rendered := object{"_id": h.ID, "_score": h.Score, "_source": h.Source}
 		if h.Sort != nil {
 			rendered["sort"] = h.Sort
+		}
+		if len(h.Highlights) > 0 {
+			rendered["highlight"] = h.Highlights
 		}
 		hits = append(hits, rendered)
 	}

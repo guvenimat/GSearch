@@ -57,6 +57,7 @@ func copyDir(t *testing.T, from string) string {
 
 var comparedQueries = []string{
 	`{"match":{"title":"red running"}}`,
+	`{"match_phrase":{"title":"running shoes"}}`,
 	`{"term":{"brand":"Acme"}}`,
 	`{"range":{"price":{"gte":20,"lt":300}}}`,
 	`{"bool":{"must":{"match":{"title":"red"}},"should":{"term":{"brand":"Acme"}},"must_not":{"term":{"price":20}}}}`,

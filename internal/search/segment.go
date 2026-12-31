@@ -7,16 +7,18 @@ import (
 )
 
 type Posting struct {
-	Doc uint32
-	TF  uint32
+	Doc   uint32
+	TF    uint32
+	Start uint32
 }
 
 type field struct {
-	typ      FieldType
-	postings map[string][]Posting
-	lengths  []uint32
-	totalLen int
-	docCount int
+	typ       FieldType
+	postings  map[string][]Posting
+	positions map[string][]uint32
+	lengths   []uint32
+	totalLen  int
+	docCount  int
 	column
 }
 
@@ -35,17 +37,58 @@ type segment struct {
 
 type fieldValue struct {
 	name   string
-	terms  map[string]uint32
-	length uint32
+	terms  []string
 	number float64
 }
 
 func newSegment(mapping map[string]FieldType) *segment {
 	s := &segment{fields: map[string]*field{}}
 	for name, typ := range mapping {
-		s.fields[name] = &field{typ: typ, postings: map[string][]Posting{}}
+		s.fields[name] = newField(typ)
 	}
 	return s
+}
+
+func newField(typ FieldType) *field {
+	return &field{typ: typ, postings: map[string][]Posting{}, positions: map[string][]uint32{}}
+}
+
+func (f *field) positionsOf(term string, p Posting) []uint32 {
+	return f.positions[term][p.Start : p.Start+p.TF]
+}
+
+func (f *field) addText(doc uint32, terms []string) {
+	for position, term := range terms {
+		list, positions := f.postings[term], f.positions[term]
+		if len(list) > 0 && list[len(list)-1].Doc == doc {
+			list[len(list)-1].TF++
+		} else {
+			f.postings[term] = append(list, Posting{Doc: doc, TF: 1, Start: uint32(len(positions))})
+		}
+		f.positions[term] = append(positions, uint32(position))
+	}
+	f.lengths[doc] = uint32(len(terms))
+}
+
+func (f *field) removeTerm(doc uint32, term string) {
+	list := f.postings[term]
+	i, found := slices.BinarySearchFunc(list, doc, func(p Posting, d uint32) int { return cmp.Compare(p.Doc, d) })
+	if !found {
+		return
+	}
+	if len(list) == 1 {
+		delete(f.postings, term)
+		delete(f.positions, term)
+		return
+	}
+	if f.typ == Text {
+		removed := list[i]
+		f.positions[term] = slices.Delete(f.positions[term], int(removed.Start), int(removed.Start+removed.TF))
+		for j := i + 1; j < len(list); j++ {
+			list[j].Start -= removed.TF
+		}
+	}
+	f.postings[term] = slices.Delete(list, i, i+1)
 }
 
 func (s *segment) live(doc uint32) bool {
@@ -100,18 +143,16 @@ func (s *segment) add(id string, source json.RawMessage, values []fieldValue) ui
 			f.setNumber(doc, v.number)
 			continue
 		}
-		for term, tf := range v.terms {
-			f.postings[term] = append(f.postings[term], Posting{Doc: doc, TF: tf})
-			if f.typ == Keyword {
-				f.setKeyword(doc, term)
-			}
-		}
-		if v.length > 0 {
-			f.docCount++
-			f.totalLen += int(v.length)
-		}
 		if f.typ == Text {
-			f.lengths[doc] = v.length
+			f.addText(doc, v.terms)
+		} else {
+			term := v.terms[0]
+			f.postings[term] = append(f.postings[term], Posting{Doc: doc, TF: 1})
+			f.setKeyword(doc, term)
+		}
+		if len(v.terms) > 0 {
+			f.docCount++
+			f.totalLen += len(v.terms)
 		}
 	}
 	return doc
@@ -124,18 +165,12 @@ func (s *segment) remove(doc uint32, values []fieldValue) {
 			f.clearNumber(doc)
 			continue
 		}
-		for term := range v.terms {
-			list := f.postings[term]
-			if len(list) == 1 {
-				delete(f.postings, term)
-				continue
-			}
-			i, _ := slices.BinarySearchFunc(list, doc, func(p Posting, d uint32) int { return cmp.Compare(p.Doc, d) })
-			f.postings[term] = slices.Delete(list, i, i+1)
+		for _, term := range v.terms {
+			f.removeTerm(doc, term)
 		}
-		if v.length > 0 {
+		if len(v.terms) > 0 {
 			f.docCount--
-			f.totalLen -= int(v.length)
+			f.totalLen -= len(v.terms)
 		}
 		if f.typ == Text {
 			f.lengths[doc] = 0

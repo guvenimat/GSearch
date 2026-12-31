@@ -207,11 +207,15 @@ func (f *field) appendRemapped(from *field, remap []uint32) {
 		}
 	}
 	for term, list := range from.postings {
-		target := f.postings[term]
+		target, positions := f.postings[term], f.positions[term]
 		before := len(target)
 		for _, p := range list {
-			if remap[p.Doc] != droppedDoc {
-				target = append(target, Posting{Doc: remap[p.Doc], TF: p.TF})
+			if remap[p.Doc] == droppedDoc {
+				continue
+			}
+			target = append(target, Posting{Doc: remap[p.Doc], TF: p.TF, Start: uint32(len(positions))})
+			if f.typ == Text {
+				positions = append(positions, from.positionsOf(term, p)...)
 			}
 		}
 		if len(target) == before {
@@ -221,6 +225,8 @@ func (f *field) appendRemapped(from *field, remap []uint32) {
 		if f.typ == Keyword {
 			f.docCount += len(target) - before
 			f.totalLen += len(target) - before
+		} else {
+			f.positions[term] = positions
 		}
 	}
 	for doc := range from.values {
