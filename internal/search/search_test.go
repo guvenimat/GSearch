@@ -111,7 +111,14 @@ func TestStandardAnalyzer(t *testing.T) {
 		" ... ":                  nil,
 	}
 	for input, want := range cases {
-		if got := (StandardAnalyzer{}).Analyze(input); !reflect.DeepEqual(got, want) {
+		var got []string
+		for _, token := range (StandardAnalyzer{}).Analyze(input) {
+			got = append(got, token.Term)
+			if original := (StandardAnalyzer{}).Analyze(input[token.Start:token.End]); len(original) != 1 || original[0].Term != token.Term {
+				t.Errorf("Analyze(%q): offsets of %q point at %q", input, token.Term, input[token.Start:token.End])
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
 			t.Errorf("Analyze(%q) = %q, want %q", input, got, want)
 		}
 	}

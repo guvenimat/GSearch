@@ -1,6 +1,7 @@
 package search
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -11,7 +12,10 @@ import (
 	"slices"
 )
 
-const segmentMagic = "GSSEG001"
+const (
+	segmentMagic    = "GSSEG002"
+	oldSegmentMagic = "GSSEG001"
+)
 
 var errCorrupt = errors.New("corrupt data")
 
@@ -48,6 +52,14 @@ func encodeSegment(s *segment) []byte {
 				out = binary.AppendUvarint(out, uint64(p.Doc-previous))
 				out = binary.AppendUvarint(out, uint64(p.TF))
 				previous = p.Doc
+				if f.typ != Text {
+					continue
+				}
+				last := uint32(0)
+				for _, position := range f.positionsOf(term, p) {
+					out = binary.AppendUvarint(out, uint64(position-last))
+					last = position
+				}
 			}
 		}
 		count := 0
@@ -67,26 +79,42 @@ func encodeSegment(s *segment) []byte {
 	return binary.LittleEndian.AppendUint32(out, crc32.ChecksumIEEE(out))
 }
 
-func decodeSegment(data []byte) (*segment, error) {
-	if len(data) < len(segmentMagic)+4 || string(data[:len(segmentMagic)]) != segmentMagic {
+func segmentReader(data []byte, magic string) (*reader, error) {
+	if len(data) < len(magic)+4 || string(data[:len(magic)]) != magic {
 		return nil, fmt.Errorf("%w: not a segment file", errCorrupt)
 	}
 	body := data[:len(data)-4]
 	if crc32.ChecksumIEEE(body) != binary.LittleEndian.Uint32(data[len(body):]) {
 		return nil, fmt.Errorf("%w: segment checksum mismatch", errCorrupt)
 	}
-	r := &reader{data: body[len(segmentMagic):]}
-	s := &segment{fields: map[string]*field{}}
-	s.docs = make([]document, r.count())
-	for i := range s.docs {
-		s.docs[i].id = string(r.bytes())
-		if source := r.bytes(); len(source) > 0 {
-			s.docs[i].source = slices.Clone(source)
-		}
+	return &reader{data: body[len(magic):]}, nil
+}
+
+func isOldSegment(data []byte) bool {
+	return bytes.HasPrefix(data, []byte(oldSegmentMagic))
+}
+
+func decodeOldDocuments(data []byte) ([]document, error) {
+	r, err := segmentReader(data, oldSegmentMagic)
+	if err != nil {
+		return nil, err
 	}
+	docs := r.documents()
+	if r.failed {
+		return nil, fmt.Errorf("%w: malformed segment", errCorrupt)
+	}
+	return docs, nil
+}
+
+func decodeSegment(data []byte) (*segment, error) {
+	r, err := segmentReader(data, segmentMagic)
+	if err != nil {
+		return nil, err
+	}
+	s := &segment{docs: r.documents(), fields: map[string]*field{}}
 	for range r.count() {
 		name := string(r.bytes())
-		f := &field{typ: FieldType(r.bytes()), postings: map[string][]Posting{}}
+		f := newField(FieldType(r.bytes()))
 		f.docCount = int(r.uvarint())
 		f.totalLen = int(r.uvarint())
 		f.lengths = make([]uint32, r.count())
@@ -96,12 +124,30 @@ func decodeSegment(data []byte) (*segment, error) {
 		for range r.count() {
 			term := string(r.bytes())
 			list := make([]Posting, r.count())
+			var positions []uint32
+			if f.typ == Text {
+				positions = make([]uint32, 0, len(list))
+			}
 			previous := uint32(0)
 			for i := range list {
 				previous += uint32(r.uvarint())
-				list[i] = Posting{Doc: previous, TF: uint32(r.uvarint())}
+				list[i] = Posting{Doc: previous, TF: uint32(r.uvarint()), Start: uint32(len(positions))}
+				if f.typ != Text {
+					continue
+				}
+				last := uint32(0)
+				for range list[i].TF {
+					if r.failed {
+						break
+					}
+					last += uint32(r.uvarint())
+					positions = append(positions, last)
+				}
 			}
 			f.postings[term] = list
+			if f.typ == Text {
+				f.positions[term] = positions
+			}
 		}
 		if f.typ == Number {
 			f.values = make([]float64, len(s.docs))
@@ -131,6 +177,17 @@ func decodeSegment(data []byte) (*segment, error) {
 type reader struct {
 	data   []byte
 	failed bool
+}
+
+func (r *reader) documents() []document {
+	docs := make([]document, r.count())
+	for i := range docs {
+		docs[i].id = string(r.bytes())
+		if source := r.bytes(); len(source) > 0 {
+			docs[i].source = slices.Clone(source)
+		}
+	}
+	return docs
 }
 
 func (r *reader) uvarint() uint64 {

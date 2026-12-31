@@ -214,3 +214,22 @@ func TestErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestHighlightResponse(t *testing.T) {
+	h := newServer(t)
+	call(t, h, "PUT", "/products/_doc/1", `{"title":"red shoes"}`, 201)
+	call(t, h, "PUT", "/products/_doc/2", `{"brand":"Acme"}`, 201)
+	body := `{"query":{"bool":{"should":[{"match_phrase":{"title":"red shoes"}},{"term":{"brand":"Acme"}}]}},"sort":[{"brand":"asc"}],"highlight":{"fields":{"title":{}},"pre_tag":"[","post_tag":"]"}}`
+	hits := call(t, h, "POST", "/products/_search", body, 200)["hits"].(map[string]any)["hits"].([]any)
+	if len(hits) != 2 {
+		t.Fatalf("hits = %v", hits)
+	}
+	if _, ok := hits[0].(map[string]any)["highlight"]; ok {
+		t.Errorf("hit without a match has a highlight: %v", hits[0])
+	}
+	highlight, _ := hits[1].(map[string]any)["highlight"].(map[string]any)
+	if highlight["title"] != "[red shoes]" {
+		t.Errorf("highlight = %v", highlight)
+	}
+	call(t, h, "POST", "/products/_search", `{"highlight":{"fields":{"brand":{}}}}`, 400)
+}

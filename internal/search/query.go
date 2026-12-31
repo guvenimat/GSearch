@@ -16,9 +16,10 @@ type Query struct {
 }
 
 type MatchQuery struct {
-	Field string
-	Value any
-	And   bool
+	Field  string
+	Value  any
+	And    bool
+	Phrase bool
 }
 
 type TermQuery struct {
@@ -48,8 +49,8 @@ func parseQuery(data []byte, depth int) (Query, error) {
 		return Query{}, err
 	}
 	switch kind {
-	case "match":
-		m, err := parseMatch(body)
+	case "match", "match_phrase":
+		m, err := parseMatch(body, kind)
 		return Query{Match: m}, err
 	case "term":
 		t, err := parseTerm(body)
@@ -61,27 +62,30 @@ func parseQuery(data []byte, depth int) (Query, error) {
 		b, err := parseBool(body, depth)
 		return Query{Bool: b}, err
 	}
-	return Query{}, fmt.Errorf("%w: unknown query type %q, expected match, term, range or bool", ErrInvalid, kind)
+	return Query{}, fmt.Errorf("%w: unknown query type %q, expected match, match_phrase, term, range or bool", ErrInvalid, kind)
 }
 
-func parseMatch(data []byte) (*MatchQuery, error) {
-	name, body, err := singleKey(data, "match")
+func parseMatch(data []byte, kind string) (*MatchQuery, error) {
+	name, body, err := singleKey(data, kind)
 	if err != nil {
 		return nil, err
 	}
-	m := &MatchQuery{Field: name}
+	m := &MatchQuery{Field: name, Phrase: kind == "match_phrase"}
 	if body[0] != '{' {
-		m.Value, err = scalar(body, "match")
+		m.Value, err = scalar(body, kind)
 		return m, err
 	}
-	options, err := object(body, "match")
+	options, err := object(body, kind)
 	if err != nil {
 		return nil, err
 	}
 	for key, raw := range options {
+		if key == "operator" && m.Phrase {
+			return nil, fmt.Errorf("%w: match_phrase does not support operator", ErrInvalid)
+		}
 		switch key {
 		case "query":
-			if m.Value, err = scalar(raw, "match"); err != nil {
+			if m.Value, err = scalar(raw, kind); err != nil {
 				return nil, err
 			}
 		case "operator":
@@ -91,11 +95,11 @@ func parseMatch(data []byte) (*MatchQuery, error) {
 			}
 			m.And = operator == "and"
 		default:
-			return nil, fmt.Errorf("%w: unknown match option %q", ErrInvalid, key)
+			return nil, fmt.Errorf("%w: unknown %s option %q", ErrInvalid, kind, key)
 		}
 	}
 	if m.Value == nil {
-		return nil, fmt.Errorf("%w: match on field %q needs a \"query\" value", ErrInvalid, name)
+		return nil, fmt.Errorf("%w: %s on field %q needs a \"query\" value", ErrInvalid, kind, name)
 	}
 	return m, nil
 }

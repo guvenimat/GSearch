@@ -10,18 +10,20 @@ import (
 const MaxResultWindow = 10000
 
 type Hit struct {
-	ID     string
-	Score  float64
-	Source json.RawMessage
-	Sort   []any
+	ID         string
+	Score      float64
+	Source     json.RawMessage
+	Sort       []any
+	Highlights map[string]string
 }
 
 type SearchRequest struct {
-	Query Query
-	From  int
-	Size  int
-	Sort  []SortKey
-	Aggs  map[string]Aggregation
+	Query     Query
+	From      int
+	Size      int
+	Sort      []SortKey
+	Aggs      map[string]Aggregation
+	Highlight *Highlight
 }
 
 type Result struct {
@@ -76,7 +78,18 @@ func (ix *Index) Search(request SearchRequest) (Result, error) {
 	if err := ix.checkAggregations(request.Aggs); err != nil {
 		return Result{}, err
 	}
+	if err := ix.checkHighlight(request.Highlight); err != nil {
+		return Result{}, err
+	}
+	result, err := ix.execute(request)
+	if err != nil || request.Highlight == nil {
+		return result, err
+	}
+	return result, ix.highlight(request, result.Hits)
+}
 
+func (ix *Index) execute(request SearchRequest) (Result, error) {
+	from, size := request.From, request.Size
 	for _, sh := range ix.shards {
 		sh.mu.RLock()
 		defer sh.mu.RUnlock()
@@ -186,9 +199,13 @@ func (s segmentSearcher) runMatch(q *MatchQuery) ([]hit, error) {
 	if !ok {
 		return nil, fmt.Errorf("%w: field %q expects a string", ErrInvalid, q.Field)
 	}
+	tokens := s.analyzer.Analyze(text)
+	if q.Phrase {
+		return s.scorePhrase(q.Field, tokens), nil
+	}
 	var hits []hit
-	for i, token := range s.analyzer.Analyze(text) {
-		matches := s.scoreTerm(q.Field, token)
+	for i, token := range tokens {
+		matches := s.scoreTerm(q.Field, token.Term)
 		switch {
 		case i == 0:
 			hits = matches
