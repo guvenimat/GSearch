@@ -28,7 +28,12 @@ func call(t *testing.T, h http.Handler, method, path, body string, wantStatus in
 
 func newServer(t *testing.T) http.Handler {
 	t.Helper()
-	h := New(search.NewEngine())
+	engine, err := search.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { engine.Close() })
+	h := New(engine)
 	call(t, h, "PUT", "/products", mapping, 200)
 	return h
 }

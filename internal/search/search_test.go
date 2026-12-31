@@ -11,12 +11,15 @@ import (
 	"testing"
 )
 
+var testMapping = map[string]FieldType{"title": Text, "brand": Keyword, "price": Number}
+
 func newTestIndex(t *testing.T, docs ...string) *Index {
 	t.Helper()
-	ix, err := newIndex(map[string]FieldType{"title": Text, "brand": Keyword, "price": Number}, StandardAnalyzer{})
+	ix, err := createIndex(t.TempDir(), testMapping, defaultFlushBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { ix.close() })
 	for i, doc := range docs {
 		put(t, ix, fmt.Sprint(i+1), doc)
 	}
@@ -193,7 +196,7 @@ func TestUpdateAndDeleteKeepStatisticsExact(t *testing.T) {
 			t.Errorf("%s: got %+v, want %+v", query, got, want)
 		}
 	}
-	if _, ok := changed.fields["title"].postings["old"]; ok {
+	if _, ok := changed.active.fields["title"].postings["old"]; ok {
 		t.Error("term without documents is still in the dictionary")
 	}
 	if _, err := changed.Get("3"); !errors.Is(err, ErrDocNotFound) {
@@ -249,7 +252,11 @@ func TestInvalidQueries(t *testing.T) {
 }
 
 func TestEngineCreateIndex(t *testing.T) {
-	e := NewEngine()
+	e, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.Close()
 	mapping := map[string]FieldType{"title": Text}
 	if err := e.CreateIndex("books", mapping); err != nil {
 		t.Fatal(err)
@@ -271,6 +278,7 @@ func TestEngineCreateIndex(t *testing.T) {
 func TestConcurrentReadsAndWrites(t *testing.T) {
 	const writers, readers, rounds, keys = 4, 4, 300, 20
 	ix := newTestIndex(t)
+	ix.flushBytes, ix.flushAt = 8<<10, 8<<10
 	q, err := ParseQuery([]byte(`{"bool":{"must":{"match":{"title":"shared"}},"filter":{"range":{"price":{"gte":0}}}}}`))
 	if err != nil {
 		t.Fatal(err)
@@ -315,7 +323,7 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 	if got := searchFor(t, ix, `{"bool":{}}`).Total; got != len(ix.ids) {
 		t.Errorf("total = %d, want %d", got, len(ix.ids))
 	}
-	if got := ix.fields["title"].docCount; got != len(ix.ids) {
-		t.Errorf("docCount = %d, want %d", got, len(ix.ids))
+	if len(ix.frozen) == 0 {
+		t.Error("test never flushed a segment")
 	}
 }

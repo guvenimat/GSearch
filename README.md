@@ -2,7 +2,7 @@
 
 A small single-node, Elasticsearch-style search engine written in Go with only the standard library. The inverted index, BM25 ranking and query execution are implemented from scratch.
 
-Current state: stage 1, an in-memory index behind an HTTP API. **Data is lost when the process stops.**
+Current state: stage 2. Writes go to a write-ahead log, indexes are flushed to immutable segment files, and a crashed server recovers on restart.
 
 ## Setup
 
@@ -14,7 +14,7 @@ cd GSearch
 go run .
 ```
 
-The server listens on `127.0.0.1:9200`. Use `go run . -addr 127.0.0.1:9300` to change it. There is no authentication, so do not expose it to a network.
+The server listens on `127.0.0.1:9200`. Data is kept in `data` under the current directory. Use `-addr` and `-data` to change them, for example `go run . -addr 127.0.0.1:9300 -data C:\gsearch-data`. Keep the data directory out of synced folders such as OneDrive, which can lock files while the server is replacing them. There is no authentication, so do not expose it to a network.
 
 ## API
 
@@ -88,6 +88,18 @@ Errors carry an HTTP status and a JSON reason:
 curl -s -X POST http://127.0.0.1:9200/products/_doc -d "{\"colour\":\"red\"}"
 ```
 
+## Storage
+
+Each index has its own directory:
+
+- `NNNNNN.wal`: the write-ahead log. Every record has a length and a CRC32. A write is synced to disk before it is applied and acknowledged; a bulk request is synced once.
+- `NNNNNN.seg`: an immutable segment with documents, delta-encoded posting lists, field lengths and numbers, followed by a CRC32.
+- `manifest.json`: the mapping, the live segments with their deleted documents, and the current WAL. It is replaced atomically by renaming.
+
+When the WAL reaches 16 MB, or on a clean shutdown, the in-memory part becomes a new segment and a new WAL starts. Searches keep running during the disk writes. On startup the segments are loaded into memory and the WAL is replayed; an incomplete record at its end is cut off. A segment with a wrong checksum stops the server from starting instead of returning wrong results.
+
+If a WAL write fails, the index becomes read-only and writes return 503 until the server is restarted.
+
 ## Behavior and limits
 
 - Fields missing from the mapping are rejected with 400. Arrays, booleans and nested objects are not supported; `null` is stored but not indexed.
@@ -96,7 +108,9 @@ curl -s -X POST http://127.0.0.1:9200/products/_doc -d "{\"colour\":\"red\"}"
 - `from + size` is limited to 10,000, a search body to 1 MB and any other body to 32 MB.
 - Lowercasing is language-neutral: Turkish `I` becomes `i`, not `ı`. There is no stemming or Unicode normalization.
 - Numbers are 64-bit floats, so integers above 2^53 lose precision in the index (the stored source is unchanged).
-- Updating a document appends a new internal slot; the old slot is not reused.
+- Documents deleted or replaced after their segment was flushed never show up in results, but they still count in BM25 statistics and take disk space until segment merging exists (stage 3).
+- The whole index is held in memory. Segments are not merged yet, so their number grows with the amount of written data.
+- A bulk request is not atomic: after a crash, part of an unacknowledged request may be present.
 
 ## Tests
 
@@ -114,7 +128,7 @@ docker run --rm --memory 3g -v "%cd%:/src:ro" -w /src golang:1.26 go test -race 
 ## Roadmap
 
 1. In-memory index and HTTP API (done)
-2. WAL, immutable segment files and crash recovery
-3. Delete markers and background segment merging
+2. WAL, immutable segment files and crash recovery (done)
+3. Background segment merging
 4. Doc values and aggregations
 5. Sharding on one machine and parallel search
