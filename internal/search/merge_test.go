@@ -1,6 +1,7 @@
 package search
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"maps"
@@ -69,8 +70,8 @@ func TestForceMergeMatchesFreshIndex(t *testing.T) {
 	put(t, fresh, "4", `{"title":"green tent","brand":"Globex","price":300}`)
 	put(t, fresh, "5", `{"price":50}`)
 	put(t, fresh, "1", `{"title":"red running shoes","brand":"Acme","price":50}`)
-	if !reflect.DeepEqual(ix.frozen[0].fields, fresh.active.fields) {
-		t.Errorf("merged fields differ from a fresh index")
+	if !bytes.Equal(encodeSegment(ix.frozen[0]), encodeSegment(fresh.active)) {
+		t.Errorf("merged segment differs from a fresh index")
 	}
 	checkIDs(t, ix)
 	if files := segmentFiles(t, ix.dir); len(files) != 1 {

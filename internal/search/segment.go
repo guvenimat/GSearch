@@ -11,18 +11,13 @@ type Posting struct {
 	TF  uint32
 }
 
-type numEntry struct {
-	doc   uint32
-	value float64
-}
-
 type field struct {
 	typ      FieldType
 	postings map[string][]Posting
 	lengths  []uint32
 	totalLen int
 	docCount int
-	numbers  []numEntry
+	column
 }
 
 type document struct {
@@ -97,15 +92,19 @@ func (s *segment) add(id string, source json.RawMessage, values []fieldValue) ui
 		if f.typ == Text {
 			f.lengths = append(f.lengths, 0)
 		}
+		f.appendSlot()
 	}
 	for _, v := range values {
 		f := s.fields[v.name]
 		if f.typ == Number {
-			f.numbers = append(f.numbers, numEntry{doc: doc, value: v.number})
+			f.setNumber(doc, v.number)
 			continue
 		}
 		for term, tf := range v.terms {
 			f.postings[term] = append(f.postings[term], Posting{Doc: doc, TF: tf})
+			if f.typ == Keyword {
+				f.setKeyword(doc, term)
+			}
 		}
 		if v.length > 0 {
 			f.docCount++
@@ -122,8 +121,7 @@ func (s *segment) remove(doc uint32, values []fieldValue) {
 	for _, v := range values {
 		f := s.fields[v.name]
 		if f.typ == Number {
-			i, _ := slices.BinarySearchFunc(f.numbers, doc, func(e numEntry, d uint32) int { return cmp.Compare(e.doc, d) })
-			f.numbers = slices.Delete(f.numbers, i, i+1)
+			f.clearNumber(doc)
 			continue
 		}
 		for term := range v.terms {
@@ -141,6 +139,8 @@ func (s *segment) remove(doc uint32, values []fieldValue) {
 		}
 		if f.typ == Text {
 			f.lengths[doc] = 0
+		} else {
+			f.ords[doc] = 0
 		}
 	}
 	s.docs[doc] = document{}

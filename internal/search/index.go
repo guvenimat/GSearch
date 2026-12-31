@@ -335,6 +335,9 @@ func (ix *Index) flush() error {
 	old, oldFile := ix.wal, ix.manifest.WAL
 	ix.wal, ix.manifest, ix.flushAt = w, next, ix.flushBytes
 	ix.mu.Lock()
+	for _, f := range ix.active.fields {
+		f.ordOf = nil
+	}
 	ix.frozen = frozen
 	ix.active = newSegment(ix.mapping)
 	ix.mu.Unlock()

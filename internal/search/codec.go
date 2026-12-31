@@ -7,6 +7,7 @@ import (
 	"hash/crc32"
 	"maps"
 	"math"
+	"math/bits"
 	"slices"
 )
 
@@ -49,12 +50,18 @@ func encodeSegment(s *segment) []byte {
 				previous = p.Doc
 			}
 		}
-		out = binary.AppendUvarint(out, uint64(len(f.numbers)))
-		previous := uint32(0)
-		for _, e := range f.numbers {
-			out = binary.AppendUvarint(out, uint64(e.doc-previous))
-			out = binary.LittleEndian.AppendUint64(out, math.Float64bits(e.value))
-			previous = e.doc
+		count := 0
+		for _, word := range f.present {
+			count += bits.OnesCount64(word)
+		}
+		out = binary.AppendUvarint(out, uint64(count))
+		previous := 0
+		for doc := range f.values {
+			if value, ok := f.number(uint32(doc)); ok {
+				out = binary.AppendUvarint(out, uint64(doc-previous))
+				out = binary.LittleEndian.AppendUint64(out, math.Float64bits(value))
+				previous = doc
+			}
 		}
 	}
 	return binary.LittleEndian.AppendUint32(out, crc32.ChecksumIEEE(out))
@@ -96,11 +103,22 @@ func decodeSegment(data []byte) (*segment, error) {
 			}
 			f.postings[term] = list
 		}
-		f.numbers = make([]numEntry, r.count())
-		previous := uint32(0)
-		for i := range f.numbers {
-			previous += uint32(r.uvarint())
-			f.numbers[i] = numEntry{doc: previous, value: r.float()}
+		if f.typ == Number {
+			f.values = make([]float64, len(s.docs))
+			f.present = make([]uint64, (len(s.docs)+63)/64)
+		}
+		doc := uint64(0)
+		for range r.count() {
+			doc += r.uvarint()
+			value := r.float()
+			if doc >= uint64(len(f.values)) {
+				r.fail()
+				break
+			}
+			f.setNumber(uint32(doc), value)
+		}
+		if f.typ == Keyword && !r.failed {
+			f.buildOrdinals(len(s.docs))
 		}
 		s.fields[name] = f
 	}

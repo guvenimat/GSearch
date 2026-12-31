@@ -124,6 +124,31 @@ func TestForceMerge(t *testing.T) {
 	call(t, h, "POST", "/nope/_forcemerge", "", 404)
 }
 
+func TestAggregationResponse(t *testing.T) {
+	h := newServer(t)
+	call(t, h, "PUT", "/products/_doc/1", `{"brand":"Acme","price":10}`, 201)
+	call(t, h, "PUT", "/products/_doc/2", `{"brand":"Acme","price":1e308}`, 201)
+	call(t, h, "PUT", "/products/_doc/3", `{"brand":"Acme","price":1e308}`, 201)
+	call(t, h, "PUT", "/products/_doc/4", `{"brand":"Globex"}`, 201)
+	response := call(t, h, "POST", "/products/_search", `{"size":1,"sort":[{"price":"asc"}],
+		"aggs":{"brands":{"terms":{"field":"brand"},"aggs":{"price":{"stats":{"field":"price"}}}}}}`, 200)
+	got, err := json.Marshal(response["aggregations"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"brands":{"buckets":[` +
+		`{"doc_count":3,"key":"Acme","price":{"avg":null,"count":3,"max":1e+308,"min":10,"sum":null}},` +
+		`{"doc_count":1,"key":"Globex","price":{"avg":null,"count":0,"max":null,"min":null,"sum":0}}],` +
+		`"sum_other_doc_count":0}}`
+	if string(got) != want {
+		t.Errorf("aggregations = %s, want %s", got, want)
+	}
+	hits := response["hits"].(map[string]any)["hits"].([]any)
+	if len(hits) != 1 || hits[0].(map[string]any)["sort"].([]any)[0] != 10.0 {
+		t.Errorf("hits = %v", hits)
+	}
+}
+
 func TestErrors(t *testing.T) {
 	h := newServer(t)
 	cases := []struct {
@@ -137,7 +162,9 @@ func TestErrors(t *testing.T) {
 		{"PUT", "/typo", `{"mapping":{}}`, 400, "invalid_request"},
 		{"POST", "/nope/_search", `{}`, 404, "index_not_found"},
 		{"POST", "/products/_search", ``, 400, "invalid_request"},
-		{"POST", "/products/_search", `{}`, 400, "invalid_request"},
+		{"POST", "/products/_search", `{"query":null}`, 400, "invalid_request"},
+		{"POST", "/products/_search", `{"sort":"title"}`, 400, "invalid_request"},
+		{"POST", "/products/_search", `{"aggs":{"a":{"terms":{"field":"price"}}}}`, 400, "invalid_request"},
 		{"POST", "/products/_search", `{"query":{"bool":{}}} x`, 400, "invalid_request"},
 		{"POST", "/products/_search", `{"query":{"bool":{}},"size":10001}`, 400, "invalid_request"},
 		{"POST", "/products/_search", strings.Repeat(" ", maxSearchBody+1), 413, "body_too_large"},
