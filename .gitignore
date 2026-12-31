@@ -3,3 +3,11 @@ bin/
 *.test
 *.out
 .env
+.env.*
+!.env.example
+CLAUDE.md
+ILERLEME.md
+*.pem
+*.key
+*.log
+data/
