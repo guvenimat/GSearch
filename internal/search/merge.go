@@ -170,6 +170,9 @@ func (ix *Index) buildMerge(job *mergeJob) error {
 			}
 			target.appendRemapped(in.segment.fields[name], in.remap)
 		}
+		if target.typ == Keyword {
+			target.buildOrdinals(len(out.docs))
+		}
 	}
 	job.merged = out
 	if len(out.docs) == 0 {
@@ -212,9 +215,13 @@ func (f *field) appendRemapped(from *field, remap []uint32) {
 			f.totalLen += len(target) - before
 		}
 	}
-	for _, e := range from.numbers {
-		if remap[e.doc] != droppedDoc {
-			f.numbers = append(f.numbers, numEntry{doc: remap[e.doc], value: e.value})
+	for doc := range from.values {
+		if remap[doc] == droppedDoc {
+			continue
+		}
+		f.appendSlot()
+		if value, ok := from.number(uint32(doc)); ok {
+			f.setNumber(remap[doc], value)
 		}
 	}
 }

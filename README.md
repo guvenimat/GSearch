@@ -2,7 +2,7 @@
 
 A small single-node, Elasticsearch-style search engine written in Go with only the standard library. The inverted index, BM25 ranking and query execution are implemented from scratch.
 
-Current state: stage 3. Writes go to a write-ahead log, indexes are flushed to immutable segment files that are merged in the background, and a crashed server recovers on restart.
+Current state: stage 4. Search supports full-text ranking, filters, sorting and aggregations. Writes go to a write-ahead log, indexes are flushed to immutable segment files that are merged in the background, and a crashed server recovers on restart.
 
 ## Setup
 
@@ -23,7 +23,7 @@ The server listens on `127.0.0.1:9200`. Data is kept in `data` under the current
 - `PUT /{index}/_doc/{id}`: add or replace a document
 - `GET /{index}/_doc/{id}`, `DELETE /{index}/_doc/{id}`
 - `POST /{index}/_bulk`: NDJSON, `index` actions only, one result per item
-- `POST /{index}/_search`: `match`, `term`, `range`, `bool`, with `from` and `size`
+- `POST /{index}/_search`: `match`, `term`, `range`, `bool`, with `from`, `size`, `sort` and `aggs`
 - `POST /{index}/_forcemerge`: merge everything into one segment and wait for it
 
 ## Examples for Windows cmd
@@ -83,6 +83,19 @@ Paging:
 curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"match\":{\"title\":\"red\"}},\"from\":1,\"size\":1}"
 ```
 
+Sort by keyword or number fields. Documents without the field come last:
+
+```bat
+curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"match\":{\"title\":\"red\"}},\"sort\":[{\"price\":\"desc\"},\"brand\"]}"
+```
+
+Aggregations cover every matching document, not just the returned page. `terms` groups a keyword field, `stats` summarizes a number field, `histogram` groups numbers into fixed intervals, and `aggs` inside a `terms` or `histogram` runs per bucket. Leave out `query` to use all documents:
+
+```bat
+curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"size\":0,\"aggs\":{\"brands\":{\"terms\":{\"field\":\"brand\",\"size\":5},\"aggs\":{\"price\":{\"stats\":{\"field\":\"price\"}}}}}}"
+curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"size\":0,\"query\":{\"match\":{\"title\":\"red\"}},\"aggs\":{\"prices\":{\"histogram\":{\"field\":\"price\",\"interval\":50}}}}"
+```
+
 Merge all segments and drop deleted documents from disk:
 
 ```bat
@@ -114,6 +127,8 @@ If a WAL write fails, the index becomes read-only and writes return 503 until th
 - Fields missing from the mapping are rejected with 400. Arrays, booleans and nested objects are not supported; `null` is stored but not indexed.
 - BM25 uses `k1=1.2`, `b=0.75`. Length normalization applies to `text` only. Number `term` and `range` matches score 1.
 - `should` needs at least one match when there is no `must` or `filter`; otherwise it only adds score.
+- `terms` counts are exact and sorted by count, then key; documents outside the returned buckets are in `sum_other_doc_count`. `histogram` leaves out empty buckets. One response holds at most 10,000 buckets, nested up to 5 levels.
+- Aggregations and sorting use columns (doc values): numbers in a flat array with a presence bitmap, keywords as ordinals into a term list. The columns are built in memory when a segment is loaded or merged and are not stored separately on disk.
 - `from + size` is limited to 10,000, a search body to 1 MB and any other body to 32 MB.
 - Lowercasing is language-neutral: Turkish `I` becomes `i`, not `ı`. There is no stemming or Unicode normalization.
 - Numbers are 64-bit floats, so integers above 2^53 lose precision in the index (the stored source is unchanged).
@@ -139,5 +154,5 @@ docker run --rm --memory 3g -v "%cd%:/src:ro" -w /src golang:1.26 go test -race 
 1. In-memory index and HTTP API (done)
 2. WAL, immutable segment files and crash recovery (done)
 3. Background segment merging (done)
-4. Doc values and aggregations
+4. Doc values and aggregations (done)
 5. Sharding on one machine and parallel search

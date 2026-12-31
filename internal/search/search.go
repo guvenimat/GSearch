@@ -1,7 +1,6 @@
 package search
 
 import (
-	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -13,22 +12,27 @@ type Hit struct {
 	ID     string
 	Score  float64
 	Source json.RawMessage
+	Sort   []any
+}
+
+type SearchRequest struct {
+	Query Query
+	From  int
+	Size  int
+	Sort  []SortKey
+	Aggs  map[string]Aggregation
 }
 
 type Result struct {
 	Total    int
 	MaxScore float64
 	Hits     []Hit
+	Aggs     map[string]AggregationResult
 }
 
 type hit struct {
 	doc   uint32
 	score float64
-}
-
-type rankedHit struct {
-	segment *segment
-	hit
 }
 
 type termKey struct {
@@ -51,37 +55,67 @@ type segmentSearcher struct {
 	segment *segment
 }
 
-func (ix *Index) Search(q Query, from, size int) (Result, error) {
+func (ix *Index) Search(request SearchRequest) (Result, error) {
+	from, size := request.From, request.Size
 	if from < 0 || size < 0 || from > MaxResultWindow || size > MaxResultWindow || from+size > MaxResultWindow {
 		return Result{}, fmt.Errorf("%w: from and size must not be negative and from+size must be at most %d", ErrInvalid, MaxResultWindow)
 	}
+	if err := ix.checkSort(request.Sort); err != nil {
+		return Result{}, err
+	}
+	if err := ix.checkAggregations(request.Aggs); err != nil {
+		return Result{}, err
+	}
+
 	ix.mu.RLock()
 	defer ix.mu.RUnlock()
 	shared := &searcher{analyzer: ix.analyzer, stats: map[termKey]termStats{}}
 	shared.segments = append(slices.Clone(ix.frozen), ix.active)
-	var ranked []rankedHit
-	for _, segment := range shared.segments {
-		hits, err := segmentSearcher{shared, segment}.run(q)
+	limit := from + size
+	if size == 0 {
+		limit = 0
+	}
+	ranked := newRanking(request.Sort, shared.segments, limit)
+	partials := map[string]*partialResult{}
+	result := Result{Hits: []Hit{}}
+	for i, segment := range shared.segments {
+		hits, err := segmentSearcher{shared, segment}.run(request.Query)
 		if err != nil {
 			return Result{}, err
 		}
+		result.Total += len(hits)
 		for _, h := range hits {
-			ranked = append(ranked, rankedHit{segment, h})
+			result.MaxScore = max(result.MaxScore, h.score)
+			ranked.add(rankedHit{hit: h, segment: i})
+		}
+		if len(request.Aggs) > 0 {
+			docs := make([]uint32, len(hits))
+			for j, h := range hits {
+				docs[j] = h.doc
+			}
+			partial, err := segment.aggregate(request.Aggs, docs)
+			if err != nil {
+				return Result{}, err
+			}
+			mergePartials(partials, partial)
 		}
 	}
-	slices.SortStableFunc(ranked, func(a, b rankedHit) int {
-		return cmp.Compare(b.score, a.score)
-	})
-	result := Result{Total: len(ranked), Hits: []Hit{}}
-	if len(ranked) > 0 {
-		result.MaxScore = ranked[0].score
+
+	ranked.prune()
+	for _, h := range ranked.items[min(from, len(ranked.items)):] {
+		doc := shared.segments[h.segment].docs[h.doc]
+		found := Hit{ID: doc.id, Score: h.score, Source: doc.source}
+		if len(request.Sort) > 0 {
+			found.Sort = ranked.sortValues(h)
+		}
+		result.Hits = append(result.Hits, found)
 	}
-	start := min(from, len(ranked))
-	end := min(from+size, len(ranked))
-	for _, h := range ranked[start:end] {
-		doc := h.segment.docs[h.doc]
-		result.Hits = append(result.Hits, Hit{ID: doc.id, Score: h.score, Source: doc.source})
+	budget := maxBuckets
+	aggs, err := finishAggregations(request.Aggs, partials, &budget)
+	if err != nil {
+		return Result{}, err
 	}
+	result.Aggs = aggs
 	return result, nil
 }
 
@@ -275,9 +309,10 @@ func (s *searcher) termStats(name, term string) termStats {
 
 func (s segmentSearcher) filterNumbers(f *field, keep func(float64) bool) []hit {
 	var hits []hit
-	for _, e := range f.numbers {
-		if keep(e.value) && s.segment.live(e.doc) {
-			hits = append(hits, hit{doc: e.doc, score: 1})
+	for doc := range f.values {
+		value, ok := f.number(uint32(doc))
+		if ok && keep(value) && s.segment.live(uint32(doc)) {
+			hits = append(hits, hit{doc: uint32(doc), score: 1})
 		}
 	}
 	return hits

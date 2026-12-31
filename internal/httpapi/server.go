@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"time"
 
@@ -227,6 +228,8 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 	}
 	request := struct {
 		Query json.RawMessage `json:"query"`
+		Sort  json.RawMessage `json:"sort"`
+		Aggs  json.RawMessage `json:"aggs"`
 		From  int             `json:"from"`
 		Size  int             `json:"size"`
 	}{Size: defaultSize}
@@ -234,28 +237,75 @@ func (s *server) search(w http.ResponseWriter, r *http.Request) {
 		writeError(w, err)
 		return
 	}
-	if request.Query == nil {
-		writeError(w, fmt.Errorf("%w: \"query\" is required", search.ErrInvalid))
-		return
+	command := search.SearchRequest{Query: search.Query{Bool: &search.BoolQuery{}}, From: request.From, Size: request.Size}
+	var err error
+	if request.Query != nil {
+		command.Query, err = search.ParseQuery(request.Query)
 	}
-	query, err := search.ParseQuery(request.Query)
+	if err == nil && request.Sort != nil {
+		command.Sort, err = search.ParseSort(request.Sort)
+	}
+	if err == nil && request.Aggs != nil {
+		command.Aggs, err = search.ParseAggregations(request.Aggs)
+	}
 	if err != nil {
 		writeError(w, err)
 		return
 	}
-	result, err := ix.Search(query, request.From, request.Size)
+	result, err := ix.Search(command)
 	if err != nil {
 		writeError(w, err)
 		return
 	}
 	hits := make([]object, 0, len(result.Hits))
 	for _, h := range result.Hits {
-		hits = append(hits, object{"_id": h.ID, "_score": h.Score, "_source": h.Source})
+		rendered := object{"_id": h.ID, "_score": h.Score, "_source": h.Source}
+		if h.Sort != nil {
+			rendered["sort"] = h.Sort
+		}
+		hits = append(hits, rendered)
 	}
-	writeJSON(w, http.StatusOK, object{
+	response := object{
 		"took": time.Since(start).Milliseconds(),
 		"hits": object{"total": result.Total, "max_score": result.MaxScore, "hits": hits},
-	})
+	}
+	if result.Aggs != nil {
+		response["aggregations"] = renderAggregations(result.Aggs)
+	}
+	writeJSON(w, http.StatusOK, response)
+}
+
+func renderAggregations(aggs map[string]search.AggregationResult) object {
+	rendered := object{}
+	for name, a := range aggs {
+		if a.Stats != nil {
+			rendered[name] = renderStats(*a.Stats)
+			continue
+		}
+		buckets := make([]object, 0, len(a.Buckets))
+		for _, b := range a.Buckets {
+			bucket := renderAggregations(b.Aggs)
+			bucket["key"] = b.Key
+			bucket["doc_count"] = b.Count
+			buckets = append(buckets, bucket)
+		}
+		rendered[name] = object{"buckets": buckets, "sum_other_doc_count": a.OtherDocs}
+	}
+	return rendered
+}
+
+func renderStats(s search.Stats) object {
+	if s.Count == 0 {
+		return object{"count": 0, "min": nil, "max": nil, "avg": nil, "sum": 0}
+	}
+	return object{"count": s.Count, "min": s.Min, "max": s.Max, "avg": finite(s.Sum / float64(s.Count)), "sum": finite(s.Sum)}
+}
+
+func finite(value float64) any {
+	if math.IsInf(value, 0) || math.IsNaN(value) {
+		return nil
+	}
+	return value
 }
 
 func (s *server) forceMerge(w http.ResponseWriter, r *http.Request) {

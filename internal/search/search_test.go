@@ -39,7 +39,7 @@ func searchFor(t *testing.T, ix *Index, query string) Result {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := ix.Search(q, 0, 100)
+	result, err := ix.Search(SearchRequest{Query: q, From: 0, Size: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -156,18 +156,18 @@ func TestFilterAndMustNotDoNotAffectScore(t *testing.T) {
 func TestPagination(t *testing.T) {
 	ix := catalog(t)
 	q := Query{Bool: &BoolQuery{}}
-	result, err := ix.Search(q, 1, 2)
+	result, err := ix.Search(SearchRequest{Query: q, From: 1, Size: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := hitIDs(result); result.Total != 4 || !slices.Equal(got, []string{"2", "3"}) {
 		t.Errorf("total = %d, ids = %v", result.Total, got)
 	}
-	if result, err = ix.Search(q, 50, 10); err != nil || result.Total != 4 || len(result.Hits) != 0 {
+	if result, err = ix.Search(SearchRequest{Query: q, From: 50, Size: 10}); err != nil || result.Total != 4 || len(result.Hits) != 0 {
 		t.Errorf("past the end: %+v, %v", result, err)
 	}
 	for _, page := range [][2]int{{-1, 10}, {0, -1}, {9999, 2}, {math.MaxInt, 1}} {
-		if _, err := ix.Search(q, page[0], page[1]); !errors.Is(err, ErrInvalid) {
+		if _, err := ix.Search(SearchRequest{Query: q, From: page[0], Size: page[1]}); !errors.Is(err, ErrInvalid) {
 			t.Errorf("from=%d size=%d: err = %v", page[0], page[1], err)
 		}
 	}
@@ -243,7 +243,7 @@ func TestInvalidQueries(t *testing.T) {
 	} {
 		q, err := ParseQuery([]byte(query))
 		if err == nil {
-			_, err = ix.Search(q, 0, 10)
+			_, err = ix.Search(SearchRequest{Query: q, From: 0, Size: 10})
 		}
 		if !errors.Is(err, ErrInvalid) {
 			t.Errorf("%.60s: err = %v", query, err)
@@ -284,6 +284,10 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	aggs, err := ParseAggregations([]byte(`{"b":{"terms":{"field":"brand"},"aggs":{"p":{"stats":{"field":"price"}}}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var wg sync.WaitGroup
 	for w := range writers {
 		wg.Go(func() {
@@ -304,13 +308,20 @@ func TestConcurrentReadsAndWrites(t *testing.T) {
 	for range readers {
 		wg.Go(func() {
 			for range rounds {
-				result, err := ix.Search(q, 0, 1000)
+				result, err := ix.Search(SearchRequest{Query: q, Size: 1000, Sort: []SortKey{{Field: "brand"}, {Field: "price", Desc: true}}, Aggs: aggs})
 				if err != nil {
 					t.Error(err)
 					return
 				}
 				if result.Total != len(result.Hits) || result.Total > writers*keys {
 					t.Errorf("inconsistent result: total %d, hits %d", result.Total, len(result.Hits))
+				}
+				counted := 0
+				for _, b := range result.Aggs["b"].Buckets {
+					counted += b.Count
+				}
+				if counted != result.Total {
+					t.Errorf("aggregation counted %d documents, search found %d", counted, result.Total)
 				}
 				for _, h := range result.Hits {
 					if h.ID == "" || h.Source == nil {
