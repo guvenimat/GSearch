@@ -7,7 +7,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/guvenimat/gsearch/internal/search"
+	"github.com/guvenimat/GSearch/internal/search"
 )
 
 const mapping = `{"mappings":{"properties":{"title":{"type":"text"},"brand":{"type":"keyword"},"price":{"type":"number"}}}}`
