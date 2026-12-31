@@ -4,6 +4,8 @@ A small single-node, Elasticsearch-style search engine written in Go with only t
 
 Search supports full-text ranking, exact phrases, highlighting, filters, sorting and aggregations. Writes go to a write-ahead log, indexes are flushed to immutable segment files that are merged in the background, and a crashed server recovers on restart. An index can be split into shards that are written and searched in parallel.
 
+![Search page with highlighted results, filters and scores](docs/search-page.png)
+
 ## Setup
 
 Requires Go 1.26 or newer.
