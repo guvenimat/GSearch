@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -149,6 +150,36 @@ func TestAggregationResponse(t *testing.T) {
 	}
 }
 
+func TestShardedIndex(t *testing.T) {
+	h := newServer(t)
+	if got := call(t, h, "PUT", "/sharded", `{"settings":{"shards":3},`+mapping[1:], 200)["shards"]; got != 3.0 {
+		t.Errorf("shards = %v", got)
+	}
+	var body strings.Builder
+	for i := range 30 {
+		fmt.Fprintf(&body, "{\"index\":{\"_id\":\"%d\"}}\n{\"title\":\"red\",\"price\":%d}\n", i, i)
+	}
+	items := call(t, h, "POST", "/sharded/_bulk", body.String(), 200)["items"].([]any)
+	for i, item := range items {
+		if got := item.(map[string]any)["index"].(map[string]any)["_id"]; got != fmt.Sprint(i) {
+			t.Errorf("item %d has id %v", i, got)
+		}
+	}
+	call(t, h, "GET", "/sharded/_doc/17", "", 200)
+	call(t, h, "DELETE", "/sharded/_doc/17", "", 200)
+	found := call(t, h, "POST", "/sharded/_search", `{"query":{"match":{"title":"red"}}}`, 200)
+	if total := found["hits"].(map[string]any)["total"]; total != 29.0 {
+		t.Errorf("total = %v", total)
+	}
+	reason := call(t, h, "POST", "/sharded/_search", `{"query":{"match":{"nope":"red"}}}`, 400)["error"].(map[string]any)["reason"]
+	if strings.Contains(reason.(string), "\n") {
+		t.Errorf("error is repeated per shard: %q", reason)
+	}
+	if got := call(t, h, "POST", "/sharded/_forcemerge", "", 200)["segments"]; got != 3.0 {
+		t.Errorf("segments = %v", got)
+	}
+}
+
 func TestErrors(t *testing.T) {
 	h := newServer(t)
 	cases := []struct {
@@ -160,6 +191,8 @@ func TestErrors(t *testing.T) {
 		{"PUT", "/Bad", mapping, 400, "invalid_request"},
 		{"PUT", "/empty", `{}`, 400, "invalid_request"},
 		{"PUT", "/typo", `{"mapping":{}}`, 400, "invalid_request"},
+		{"PUT", "/shards", `{"settings":{"shards":0},` + mapping[1:], 400, "invalid_request"},
+		{"PUT", "/shards", `{"settings":{"shards":65},` + mapping[1:], 400, "invalid_request"},
 		{"POST", "/nope/_search", `{}`, 404, "index_not_found"},
 		{"POST", "/products/_search", ``, 400, "invalid_request"},
 		{"POST", "/products/_search", `{"query":null}`, 400, "invalid_request"},

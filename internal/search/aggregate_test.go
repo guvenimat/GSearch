@@ -33,7 +33,7 @@ func request(t *testing.T, query, sort, aggs string) SearchRequest {
 	return r
 }
 
-func run(t *testing.T, ix *Index, r SearchRequest) Result {
+func run(t *testing.T, ix *shard, r SearchRequest) Result {
 	t.Helper()
 	result, err := ix.Search(r)
 	if err != nil {
@@ -42,7 +42,7 @@ func run(t *testing.T, ix *Index, r SearchRequest) Result {
 	return result
 }
 
-func shop(t *testing.T) *Index {
+func shop(t *testing.T) *shard {
 	return newTestIndex(t,
 		`{"title":"red shoes","brand":"Acme","price":50}`,
 		`{"title":"red jacket","brand":"Acme","price":120}`,
@@ -54,6 +54,7 @@ func shop(t *testing.T) *Index {
 }
 
 func TestAggregationsByHand(t *testing.T) {
+	t.Parallel()
 	aggs := `{
 		"brands":{"terms":{"field":"brand","size":2},"aggs":{"price":{"stats":{"field":"price"}}}},
 		"price":{"stats":{"field":"price"}},
@@ -88,6 +89,7 @@ func TestAggregationsByHand(t *testing.T) {
 }
 
 func TestAggregationsWithoutMatches(t *testing.T) {
+	t.Parallel()
 	r := request(t, `{"match":{"title":"nothing"}}`, "", `{"b":{"terms":{"field":"brand"}},"s":{"stats":{"field":"price"}}}`)
 	got := run(t, shop(t), r)
 	want := map[string]AggregationResult{"b": {Buckets: []Bucket{}}, "s": {Stats: &Stats{}}}
@@ -97,6 +99,7 @@ func TestAggregationsWithoutMatches(t *testing.T) {
 }
 
 func TestSort(t *testing.T) {
+	t.Parallel()
 	ix := shop(t)
 	cases := []struct {
 		sort string
@@ -121,6 +124,7 @@ func TestSort(t *testing.T) {
 }
 
 func TestInvalidSortAndAggregations(t *testing.T) {
+	t.Parallel()
 	ix := shop(t)
 	for _, sort := range []string{`"title"`, `"nope"`, `5`, `null`, `[5]`, `{"price":"up"}`, `{"price":{"mode":"max"}}`, `{"price":"asc","brand":"asc"}`} {
 		keys, err := ParseSort([]byte(sort))
@@ -153,12 +157,13 @@ func TestInvalidSortAndAggregations(t *testing.T) {
 }
 
 func TestBucketLimit(t *testing.T) {
+	t.Parallel()
 	ix := newTestIndex(t)
 	docs := make([]Doc, maxBuckets+1)
 	for i := range docs {
 		docs[i].Source = fmt.Appendf(nil, `{"brand":"b%d","price":%d}`, i, i)
 	}
-	if _, err := ix.PutMany(docs); err != nil {
+	if err := ix.PutMany(docs); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := ix.Search(request(t, "", "", `{"h":{"histogram":{"field":"price","interval":1}}}`)); !errors.Is(err, ErrInvalid) {
@@ -218,6 +223,7 @@ func naiveAggregations(rows []row) map[string]AggregationResult {
 }
 
 func TestRandomDataMatchesNaiveLoop(t *testing.T) {
+	t.Parallel()
 	random := rand.New(rand.NewPCG(1, 2))
 	ix := newTestIndex(t)
 	rows := map[string]row{}
@@ -240,7 +246,7 @@ func TestRandomDataMatchesNaiveLoop(t *testing.T) {
 			docs = append(docs, Doc{ID: r.id, Source: source})
 			rows[r.id] = r
 		}
-		if _, err := ix.PutMany(docs); err != nil {
+		if err := ix.PutMany(docs); err != nil {
 			t.Fatal(err)
 		}
 		for id := range rows {
@@ -278,7 +284,7 @@ func TestRandomDataMatchesNaiveLoop(t *testing.T) {
 		"prices":{"histogram":{"field":"price","interval":25},"aggs":{"p":{"stats":{"field":"price"}}}}}`
 	r := request(t, `{"term":{"title":"red"}}`, `{"price":"desc"}`, aggs)
 	r.Size = 30
-	check := func(stage string, ix *Index) {
+	check := func(stage string, ix *shard) {
 		t.Helper()
 		got := run(t, ix, r)
 		if got.Total != len(red) || !reflect.DeepEqual(got.Aggs, naiveAggregations(red)) {
@@ -303,6 +309,7 @@ func TestRandomDataMatchesNaiveLoop(t *testing.T) {
 }
 
 func TestRankingKeepsBestHits(t *testing.T) {
+	t.Parallel()
 	random := rand.New(rand.NewPCG(3, 4))
 	for _, limit := range []int{0, 1, 7, 1000} {
 		r := newRanking(nil, []*segment{{}}, limit)

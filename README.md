@@ -2,7 +2,7 @@
 
 A small single-node, Elasticsearch-style search engine written in Go with only the standard library. The inverted index, BM25 ranking and query execution are implemented from scratch.
 
-Current state: stage 4. Search supports full-text ranking, filters, sorting and aggregations. Writes go to a write-ahead log, indexes are flushed to immutable segment files that are merged in the background, and a crashed server recovers on restart.
+All five planned stages are done. Search supports full-text ranking, filters, sorting and aggregations. Writes go to a write-ahead log, indexes are flushed to immutable segment files that are merged in the background, and a crashed server recovers on restart. An index can be split into shards that are written and searched in parallel.
 
 ## Setup
 
@@ -18,7 +18,7 @@ The server listens on `127.0.0.1:9200`. Data is kept in `data` under the current
 
 ## API
 
-- `PUT /{index}`: create an index with a mapping (`text`, `keyword`, `number`)
+- `PUT /{index}`: create an index with a mapping (`text`, `keyword`, `number`) and optionally `settings.shards` (1 to 64, default 1, fixed after creation)
 - `POST /{index}/_doc`: add a document with a generated ID
 - `PUT /{index}/_doc/{id}`: add or replace a document
 - `GET /{index}/_doc/{id}`, `DELETE /{index}/_doc/{id}`
@@ -34,6 +34,12 @@ Create an index:
 
 ```bat
 curl -s -X PUT http://127.0.0.1:9200/products -d "{\"mappings\":{\"properties\":{\"title\":{\"type\":\"text\"},\"brand\":{\"type\":\"keyword\"},\"price\":{\"type\":\"number\"}}}}"
+```
+
+Create an index with four shards:
+
+```bat
+curl -s -X PUT http://127.0.0.1:9200/events -d "{\"settings\":{\"shards\":4},\"mappings\":{\"properties\":{\"message\":{\"type\":\"text\"}}}}"
 ```
 
 Load the sample data. `--data-binary` matters, because `-d` strips the newlines:
@@ -110,7 +116,7 @@ curl -s -X POST http://127.0.0.1:9200/products/_doc -d "{\"colour\":\"red\"}"
 
 ## Storage
 
-Each index has its own directory:
+Each index has its own directory with `index.json`, which holds the number of shards, and one directory per shard:
 
 - `NNNNNN.wal`: the write-ahead log. Every record has a length and a CRC32. A write is synced to disk before it is applied and acknowledged; a bulk request is synced once.
 - `NNNNNN.seg`: an immutable segment with documents, delta-encoded posting lists, field lengths and numbers, followed by a CRC32.
@@ -118,9 +124,24 @@ Each index has its own directory:
 
 When the WAL reaches 16 MB, or on a clean shutdown, the in-memory part becomes a new segment and a new WAL starts. Searches keep running during the disk writes. On startup the segments are loaded into memory and the WAL is replayed; an incomplete record at its end is cut off. A segment with a wrong checksum stops the server from starting instead of returning wrong results.
 
-Segments are merged in the background, one merge at a time per index. Four segments of similar size become one, and a segment with more than 30% deleted documents is rewritten on its own. Searches and writes continue while the new file is built; documents deleted in the meantime are marked in the new segment before it goes live. A crash during a merge leaves the old segments in use.
+Segments are merged in the background, one merge at a time per shard. Four segments of similar size become one, and a segment with more than 30% deleted documents is rewritten on its own. Searches and writes continue while the new file is built; documents deleted in the meantime are marked in the new segment before it goes live. A crash during a merge leaves the old segments in use.
 
-If a WAL write fails, the index becomes read-only and writes return 503 until the server is restarted.
+If a WAL write fails, the shard becomes read-only and writes to it return 503 until the server is restarted. Other shards keep working.
+
+## Sharding
+
+A document goes to the shard given by the FNV-1a hash of its ID. Each shard has its own WAL, segments, locks and merges. A search runs on all shards in parallel, and the partial hits and aggregations are combined. BM25 statistics are collected across all shards first, so scores and counts do not depend on the number of shards; only the order of equal scores can differ.
+
+Measured on a 16-thread desktop with 800,000 documents of 18 words, one segment per shard. Each cell shows the median latency of a single client and the throughput of 16 concurrent clients:
+
+| | 1 shard | 2 shards | 4 shards | 8 shards |
+|---|---|---|---|---|
+| Bulk load | 7.1 s | 5.3 s | 3.8 s | 3.1 s |
+| `match`, common terms | 7.3 ms, 674/s | 5.0 ms, 890/s | 3.0 ms, 860/s | 2.0 ms, 769/s |
+| `terms` + `stats`, all documents | 13.4 ms, 230/s | 8.7 ms, 242/s | 5.9 ms, 246/s | 5.1 ms, 196/s |
+| `histogram`, all documents | 24.9 ms, 200/s | 14.0 ms, 198/s | 10.1 ms, 210/s | 6.1 ms, 185/s |
+
+Shards make loading and single heavy queries faster. When many clients already keep the CPU busy they add little or no throughput, and small indexes do not need them.
 
 ## Behavior and limits
 
@@ -134,6 +155,7 @@ If a WAL write fails, the index becomes read-only and writes return 503 until th
 - Numbers are 64-bit floats, so integers above 2^53 lose precision in the index (the stored source is unchanged).
 - Documents deleted or replaced after their segment was flushed never show up in results, but they still count in BM25 statistics and take disk space until their segment is merged. Scores can therefore change slightly after a merge.
 - The whole index is held in memory. A merge temporarily needs extra memory for the segments it combines.
+- Each shard flushes at 16 MB of WAL and syncs its own files, so many shards mean more files and more work at startup.
 - A bulk request is not atomic: after a crash, part of an unacknowledged request may be present.
 
 ## Tests
@@ -155,4 +177,4 @@ docker run --rm --memory 3g -v "%cd%:/src:ro" -w /src golang:1.26 go test -race 
 2. WAL, immutable segment files and crash recovery (done)
 3. Background segment merging (done)
 4. Doc values and aggregations (done)
-5. Sharding on one machine and parallel search
+5. Sharding on one machine and parallel search (done)

@@ -1,9 +1,10 @@
 package search
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
-	"slices"
+	"sync"
 )
 
 const MaxResultWindow = 10000
@@ -47,7 +48,16 @@ type termStats struct {
 type searcher struct {
 	analyzer Analyzer
 	segments []*segment
+	mu       sync.Mutex
 	stats    map[termKey]termStats
+}
+
+type shardResult struct {
+	first, end int
+	total      int
+	maxScore   float64
+	ranked     ranking
+	partials   map[string]*partialResult
 }
 
 type segmentSearcher struct {
@@ -67,40 +77,42 @@ func (ix *Index) Search(request SearchRequest) (Result, error) {
 		return Result{}, err
 	}
 
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	shared := &searcher{analyzer: ix.analyzer, stats: map[termKey]termStats{}}
-	shared.segments = append(slices.Clone(ix.frozen), ix.active)
+	for _, sh := range ix.shards {
+		sh.mu.RLock()
+		defer sh.mu.RUnlock()
+	}
+	shared := &searcher{analyzer: ix.shards[0].analyzer, stats: map[termKey]termStats{}}
+	results := make([]shardResult, len(ix.shards))
+	for i, sh := range ix.shards {
+		results[i].first = len(shared.segments)
+		shared.segments = append(append(shared.segments, sh.frozen...), sh.active)
+		results[i].end = len(shared.segments)
+	}
 	limit := from + size
 	if size == 0 {
 		limit = 0
 	}
 	ranked := newRanking(request.Sort, shared.segments, limit)
-	partials := map[string]*partialResult{}
-	result := Result{Hits: []Hit{}}
-	for i, segment := range shared.segments {
-		hits, err := segmentSearcher{shared, segment}.run(request.Query)
-		if err != nil {
-			return Result{}, err
-		}
-		result.Total += len(hits)
-		for _, h := range hits {
-			result.MaxScore = max(result.MaxScore, h.score)
-			ranked.add(rankedHit{hit: h, segment: i})
-		}
-		if len(request.Aggs) > 0 {
-			docs := make([]uint32, len(hits))
-			for j, h := range hits {
-				docs[j] = h.doc
-			}
-			partial, err := segment.aggregate(request.Aggs, docs)
-			if err != nil {
-				return Result{}, err
-			}
-			mergePartials(partials, partial)
-		}
+	errs := parallel(len(ix.shards), func(i int) error {
+		ix.limits.search <- struct{}{}
+		defer func() { <-ix.limits.search }()
+		results[i].ranked = *ranked
+		return results[i].collect(shared, request)
+	})
+	if err := cmp.Or(errs...); err != nil {
+		return Result{}, err
 	}
 
+	partials := map[string]*partialResult{}
+	result := Result{Hits: []Hit{}}
+	for _, r := range results {
+		result.Total += r.total
+		result.MaxScore = max(result.MaxScore, r.maxScore)
+		for _, h := range r.ranked.items {
+			ranked.add(h)
+		}
+		mergePartials(partials, r.partials)
+	}
 	ranked.prune()
 	for _, h := range ranked.items[min(from, len(ranked.items)):] {
 		doc := shared.segments[h.segment].docs[h.doc]
@@ -111,12 +123,41 @@ func (ix *Index) Search(request SearchRequest) (Result, error) {
 		result.Hits = append(result.Hits, found)
 	}
 	budget := maxBuckets
-	aggs, err := finishAggregations(request.Aggs, partials, &budget)
-	if err != nil {
+	var err error
+	if result.Aggs, err = finishAggregations(request.Aggs, partials, &budget); err != nil {
 		return Result{}, err
 	}
-	result.Aggs = aggs
 	return result, nil
+}
+
+func (r *shardResult) collect(shared *searcher, request SearchRequest) error {
+	r.partials = map[string]*partialResult{}
+	for i := r.first; i < r.end; i++ {
+		segment := shared.segments[i]
+		hits, err := segmentSearcher{shared, segment}.run(request.Query)
+		if err != nil {
+			return err
+		}
+		r.total += len(hits)
+		for _, h := range hits {
+			r.maxScore = max(r.maxScore, h.score)
+			r.ranked.add(rankedHit{hit: h, segment: i})
+		}
+		if len(request.Aggs) == 0 {
+			continue
+		}
+		docs := make([]uint32, len(hits))
+		for j, h := range hits {
+			docs[j] = h.doc
+		}
+		partial, err := segment.aggregate(request.Aggs, docs)
+		if err != nil {
+			return err
+		}
+		mergePartials(r.partials, partial)
+	}
+	r.ranked.prune()
+	return nil
 }
 
 func (s segmentSearcher) run(q Query) ([]hit, error) {
@@ -291,6 +332,8 @@ func (s segmentSearcher) scoreTerm(name, term string) []hit {
 }
 
 func (s *searcher) termStats(name, term string) termStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	key := termKey{name, term}
 	if stats, ok := s.stats[key]; ok {
 		return stats

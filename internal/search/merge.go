@@ -29,36 +29,34 @@ type mergeJob struct {
 	merged *segment
 }
 
-func (ix *Index) startMerging() {
-	go ix.mergeLoop()
-	ix.wakeMerger()
+func (sh *shard) startMerging() {
+	go sh.mergeLoop()
+	sh.wakeMerger()
 }
 
-func (ix *Index) wakeMerger() {
+func (sh *shard) wakeMerger() {
 	select {
-	case ix.wake <- struct{}{}:
+	case sh.wake <- struct{}{}:
 	default:
 	}
 }
 
-func (ix *Index) mergeLoop() {
+func (sh *shard) mergeLoop() {
 	for {
 		select {
-		case <-ix.ctx.Done():
+		case <-sh.ctx.Done():
 			return
-		case <-ix.wake:
+		case <-sh.wake:
 		}
 		for {
-			ix.mergeMu.Lock()
-			merged, err := ix.merge(ix.pickSegments)
-			ix.mergeMu.Unlock()
-			if ix.ctx.Err() != nil {
+			merged, err := sh.mergeInSlot(sh.pickSegments)
+			if sh.ctx.Err() != nil {
 				return
 			}
 			if err != nil {
-				log.Printf("%s: merge: %v; retrying in %s", ix.dir, err, mergeRetryDelay)
+				log.Printf("%s: merge: %v; retrying in %s", sh.dir, err, mergeRetryDelay)
 				select {
-				case <-ix.ctx.Done():
+				case <-sh.ctx.Done():
 					return
 				case <-time.After(mergeRetryDelay):
 				}
@@ -71,52 +69,62 @@ func (ix *Index) mergeLoop() {
 	}
 }
 
-func (ix *Index) ForceMerge() (int, error) {
-	ix.mergeMu.Lock()
-	defer ix.mergeMu.Unlock()
-	ix.writeMu.Lock()
+func (sh *shard) forceMerge() (int, error) {
+	sh.writeMu.Lock()
 	var err error
-	if ix.readOnly {
+	if sh.readOnly {
 		err = ErrReadOnly
-	} else if !ix.wal.empty() {
-		err = ix.flush()
+	} else if !sh.wal.empty() {
+		err = sh.flush()
 	}
-	ix.writeMu.Unlock()
+	sh.writeMu.Unlock()
 	if err != nil {
 		return 0, err
 	}
-	_, err = ix.merge(func() []*segment {
-		if len(ix.frozen) == 1 && ix.frozen[0].dead == 0 {
+	_, err = sh.mergeInSlot(func() []*segment {
+		if len(sh.frozen) == 1 && sh.frozen[0].dead == 0 {
 			return nil
 		}
-		return ix.frozen
+		return sh.frozen
 	})
-	if ix.ctx.Err() != nil {
+	if sh.ctx.Err() != nil {
 		return 0, ErrReadOnly
 	}
-	ix.mu.RLock()
-	defer ix.mu.RUnlock()
-	return len(ix.frozen), err
+	sh.mu.RLock()
+	defer sh.mu.RUnlock()
+	return len(sh.frozen), err
 }
 
-func (ix *Index) merge(pick func() []*segment) (bool, error) {
-	job := ix.prepareMerge(pick)
+func (sh *shard) mergeInSlot(pick func() []*segment) (bool, error) {
+	select {
+	case <-sh.ctx.Done():
+		return false, sh.ctx.Err()
+	case sh.mergeSlots <- struct{}{}:
+	}
+	defer func() { <-sh.mergeSlots }()
+	sh.mergeMu.Lock()
+	defer sh.mergeMu.Unlock()
+	return sh.merge(pick)
+}
+
+func (sh *shard) merge(pick func() []*segment) (bool, error) {
+	job := sh.prepareMerge(pick)
 	if job == nil {
 		return false, nil
 	}
-	if err := ix.buildMerge(job); err != nil {
+	if err := sh.buildMerge(job); err != nil {
 		return false, err
 	}
-	return true, ix.commitMerge(job)
+	return true, sh.commitMerge(job)
 }
 
-func (ix *Index) pickSegments() []*segment {
+func (sh *shard) pickSegments() []*segment {
 	tiers := map[int][]*segment{}
-	for _, s := range ix.frozen {
+	for _, s := range sh.frozen {
 		if s.dead > 0 && s.dead*100 > maxDeadPercent*(s.dead+s.liveCount()) {
 			return []*segment{s}
 		}
-		tier := ix.tier(s.size)
+		tier := sh.tier(s.size)
 		tiers[tier] = append(tiers[tier], s)
 		if len(tiers[tier]) == mergeFactor {
 			return tiers[tier]
@@ -125,33 +133,33 @@ func (ix *Index) pickSegments() []*segment {
 	return nil
 }
 
-func (ix *Index) tier(size int64) int {
+func (sh *shard) tier(size int64) int {
 	tier := 0
-	for limit := max(ix.flushBytes/256, 1) * mergeFactor; size >= limit; limit *= mergeFactor {
+	for limit := max(sh.flushBytes/256, 1) * mergeFactor; size >= limit; limit *= mergeFactor {
 		tier++
 	}
 	return tier
 }
 
-func (ix *Index) prepareMerge(pick func() []*segment) *mergeJob {
-	ix.writeMu.Lock()
-	defer ix.writeMu.Unlock()
-	if ix.readOnly {
+func (sh *shard) prepareMerge(pick func() []*segment) *mergeJob {
+	sh.writeMu.Lock()
+	defer sh.writeMu.Unlock()
+	if sh.readOnly {
 		return nil
 	}
 	segments := pick()
 	if len(segments) == 0 {
 		return nil
 	}
-	job := &mergeJob{file: ix.manifest.nextFile("seg")}
+	job := &mergeJob{file: sh.manifest.nextFile("seg")}
 	for _, s := range segments {
 		job.inputs = append(job.inputs, mergeInput{segment: s, docs: slices.Clone(s.docs)})
 	}
 	return job
 }
 
-func (ix *Index) buildMerge(job *mergeJob) error {
-	out := newSegment(ix.mapping)
+func (sh *shard) buildMerge(job *mergeJob) error {
+	out := newSegment(sh.mapping)
 	for i := range job.inputs {
 		in := &job.inputs[i]
 		in.remap = make([]uint32, len(in.docs))
@@ -165,7 +173,7 @@ func (ix *Index) buildMerge(job *mergeJob) error {
 	}
 	for name, target := range out.fields {
 		for _, in := range job.inputs {
-			if err := ix.ctx.Err(); err != nil {
+			if err := sh.ctx.Err(); err != nil {
 				return err
 			}
 			target.appendRemapped(in.segment.fields[name], in.remap)
@@ -179,12 +187,12 @@ func (ix *Index) buildMerge(job *mergeJob) error {
 		return nil
 	}
 	data := encodeSegment(out)
-	if err := ix.ctx.Err(); err != nil {
+	if err := sh.ctx.Err(); err != nil {
 		return err
 	}
 	out.file = job.file
 	out.size = int64(len(data))
-	return replaceFile(filepath.Join(ix.dir, job.file), data)
+	return replaceFile(filepath.Join(sh.dir, job.file), data)
 }
 
 func (f *field) appendRemapped(from *field, remap []uint32) {
@@ -226,10 +234,10 @@ func (f *field) appendRemapped(from *field, remap []uint32) {
 	}
 }
 
-func (ix *Index) commitMerge(job *mergeJob) error {
-	ix.writeMu.Lock()
-	defer ix.writeMu.Unlock()
-	if ix.readOnly {
+func (sh *shard) commitMerge(job *mergeJob) error {
+	sh.writeMu.Lock()
+	defer sh.writeMu.Unlock()
+	if sh.readOnly {
 		return ErrReadOnly
 	}
 	for _, in := range job.inputs {
@@ -242,7 +250,7 @@ func (ix *Index) commitMerge(job *mergeJob) error {
 
 	var frozen []*segment
 	placed := job.merged.liveCount() == 0
-	for _, s := range ix.frozen {
+	for _, s := range sh.frozen {
 		if !slices.ContainsFunc(job.inputs, func(in mergeInput) bool { return in.segment == s }) {
 			frozen = append(frozen, s)
 			continue
@@ -252,31 +260,31 @@ func (ix *Index) commitMerge(job *mergeJob) error {
 			placed = true
 		}
 	}
-	next := ix.manifest
+	next := sh.manifest
 	next.Segments = segmentEntries(frozen)
-	if err := ix.commitManifest(next); err != nil {
-		if !ix.readOnly {
-			removeFile(filepath.Join(ix.dir, job.file))
+	if err := sh.commitManifest(next); err != nil {
+		if !sh.readOnly {
+			removeFile(filepath.Join(sh.dir, job.file))
 		}
 		return err
 	}
-	ix.manifest = next
+	sh.manifest = next
 
 	for start := 0; start < len(job.merged.docs); start += relocateBatch {
-		ix.mu.Lock()
+		sh.mu.Lock()
 		for doc := start; doc < min(start+relocateBatch, len(job.merged.docs)); doc++ {
 			if job.merged.live(uint32(doc)) {
-				ix.ids[job.merged.docs[doc].id] = location{segment: job.merged, doc: uint32(doc)}
+				sh.ids[job.merged.docs[doc].id] = location{segment: job.merged, doc: uint32(doc)}
 			}
 		}
-		ix.mu.Unlock()
+		sh.mu.Unlock()
 	}
-	ix.mu.Lock()
-	ix.frozen = frozen
-	ix.mu.Unlock()
+	sh.mu.Lock()
+	sh.frozen = frozen
+	sh.mu.Unlock()
 
 	for _, in := range job.inputs {
-		removeFile(filepath.Join(ix.dir, in.segment.file))
+		removeFile(filepath.Join(sh.dir, in.segment.file))
 	}
 	return nil
 }
@@ -289,19 +297,19 @@ func segmentEntries(segments []*segment) []segmentEntry {
 	return entries
 }
 
-func (ix *Index) commitManifest(next manifest) error {
-	if err := errors.Join(syncDir(ix.dir), writeManifest(ix.dir, next)); err != nil {
+func (sh *shard) commitManifest(next manifest) error {
+	if err := errors.Join(syncDir(sh.dir), writeManifest(sh.dir, next)); err != nil {
 		return err
 	}
-	if err := syncDir(ix.dir); err != nil {
-		ix.fail("sync directory", err)
+	if err := syncDir(sh.dir); err != nil {
+		sh.fail("sync directory", err)
 		return err
 	}
 	return nil
 }
 
-func (ix *Index) stopMerging() {
-	ix.cancel()
-	ix.mergeMu.Lock()
-	defer ix.mergeMu.Unlock()
+func (sh *shard) stopMerging() {
+	sh.cancel()
+	sh.mergeMu.Lock()
+	defer sh.mergeMu.Unlock()
 }
