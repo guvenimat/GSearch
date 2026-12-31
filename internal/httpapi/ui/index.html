@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>GSearch</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Ccircle cx='7' cy='7' r='4.5' fill='none' stroke='%230f766e' stroke-width='2'/%3E%3Cpath d='M10.5 10.5 15 15' stroke='%230f766e' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/_ui/style.css">
+</head>
+<body>
+<header>
+  <h1>GSearch</h1>
+  <label class="index-picker">Index <select id="index"></select></label>
+  <span id="index-info"></span>
+</header>
+<main>
+  <p id="error" role="alert" hidden></p>
+  <section id="empty" hidden>
+    <h2>No indexes yet</h2>
+    <p>Load a small product catalog into an index named <code>demo</code>, or create your own index with the API.</p>
+    <button id="load-sample" type="button">Load sample data</button>
+  </section>
+  <div id="app" hidden>
+    <form id="form" role="search">
+      <input id="text" type="search" aria-label="Search" placeholder="Search" autocomplete="off" spellcheck="false">
+      <select id="mode" aria-label="Match">
+        <option value="any">Any word</option>
+        <option value="all">All words</option>
+        <option value="phrase">Exact phrase</option>
+      </select>
+      <select id="sort" aria-label="Sort"></select>
+    </form>
+    <div class="columns">
+      <aside id="filters" aria-label="Filters"></aside>
+      <section class="results">
+        <p id="summary" role="status"></p>
+        <ol id="hits"></ol>
+        <nav id="pages" aria-label="Pages">
+          <button id="previous" type="button">Previous</button>
+          <span id="page"></span>
+          <button id="next" type="button">Next</button>
+        </nav>
+        <details>
+          <summary>Request body</summary>
+          <pre id="request"></pre>
+        </details>
+      </section>
+    </div>
+  </div>
+</main>
+<script src="/_ui/app.js"></script>
+</body>
+</html>

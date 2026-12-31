@@ -4,9 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -30,6 +32,13 @@ type Engine struct {
 	limits     limits
 	mu         sync.RWMutex
 	indexes    map[string]*Index
+}
+
+type IndexInfo struct {
+	Name    string
+	Docs    int
+	Shards  int
+	Mapping map[string]FieldType
 }
 
 func Open(dir string) (*Engine, error) {
@@ -114,6 +123,18 @@ func (e *Engine) CreateIndex(name string, mapping map[string]FieldType, shards i
 	e.indexes[name] = ix
 	ix.startMerging()
 	return nil
+}
+
+func (e *Engine) Indexes() []IndexInfo {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	infos := make([]IndexInfo, 0, len(e.indexes))
+	for _, name := range slices.Sorted(maps.Keys(e.indexes)) {
+		ix := e.indexes[name]
+		docs, _ := ix.counts()
+		infos = append(infos, IndexInfo{Name: name, Docs: docs, Shards: ix.Shards(), Mapping: ix.mapping})
+	}
+	return infos
 }
 
 func (e *Engine) Index(name string) (*Index, error) {

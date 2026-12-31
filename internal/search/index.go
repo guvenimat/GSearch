@@ -244,8 +244,10 @@ func (ix *Index) abandon() {
 
 func (ix *Index) counts() (docs, segments int) {
 	for _, sh := range ix.shards {
+		sh.mu.RLock()
 		docs += len(sh.ids)
 		segments += len(sh.frozen)
+		sh.mu.RUnlock()
 	}
 	return docs, segments
 }
