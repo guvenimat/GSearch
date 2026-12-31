@@ -43,7 +43,7 @@ func encodeSegment(s *segment) []byte {
 			out = binary.AppendUvarint(out, uint64(n))
 		}
 		out = binary.AppendUvarint(out, uint64(len(f.postings)))
-		for _, term := range slices.Sorted(maps.Keys(f.postings)) {
+		for _, term := range f.sortedTerms() {
 			list := f.postings[term]
 			out = appendBytes(out, term)
 			out = binary.AppendUvarint(out, uint64(len(list)))
@@ -145,6 +145,7 @@ func decodeSegment(data []byte) (*segment, error) {
 				}
 			}
 			f.postings[term] = list
+			f.sorted = append(f.sorted, term)
 			if f.typ == Text {
 				f.positions[term] = positions
 			}

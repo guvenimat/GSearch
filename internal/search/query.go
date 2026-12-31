@@ -9,10 +9,11 @@ import (
 const maxQueryDepth = 32
 
 type Query struct {
-	Match *MatchQuery
-	Term  *TermQuery
-	Range *RangeQuery
-	Bool  *BoolQuery
+	Match  *MatchQuery
+	Term   *TermQuery
+	Prefix *TermQuery
+	Range  *RangeQuery
+	Bool   *BoolQuery
 }
 
 type MatchQuery struct {
@@ -20,6 +21,9 @@ type MatchQuery struct {
 	Value  any
 	And    bool
 	Phrase bool
+	Prefix bool
+
+	Fuzziness int
 }
 
 type TermQuery struct {
@@ -49,12 +53,15 @@ func parseQuery(data []byte, depth int) (Query, error) {
 		return Query{}, err
 	}
 	switch kind {
-	case "match", "match_phrase":
+	case "match", "match_phrase", "match_bool_prefix":
 		m, err := parseMatch(body, kind)
 		return Query{Match: m}, err
 	case "term":
-		t, err := parseTerm(body)
+		t, err := parseTerm(body, kind)
 		return Query{Term: t}, err
+	case "prefix":
+		t, err := parseTerm(body, kind)
+		return Query{Prefix: t}, err
 	case "range":
 		r, err := parseRange(body)
 		return Query{Range: r}, err
@@ -62,7 +69,7 @@ func parseQuery(data []byte, depth int) (Query, error) {
 		b, err := parseBool(body, depth)
 		return Query{Bool: b}, err
 	}
-	return Query{}, fmt.Errorf("%w: unknown query type %q, expected match, match_phrase, term, range or bool", ErrInvalid, kind)
+	return Query{}, fmt.Errorf("%w: unknown query type %q, expected match, match_phrase, match_bool_prefix, term, prefix, range or bool", ErrInvalid, kind)
 }
 
 func parseMatch(data []byte, kind string) (*MatchQuery, error) {
@@ -70,7 +77,7 @@ func parseMatch(data []byte, kind string) (*MatchQuery, error) {
 	if err != nil {
 		return nil, err
 	}
-	m := &MatchQuery{Field: name, Phrase: kind == "match_phrase"}
+	m := &MatchQuery{Field: name, Phrase: kind == "match_phrase", Prefix: kind == "match_bool_prefix"}
 	if body[0] != '{' {
 		m.Value, err = scalar(body, kind)
 		return m, err
@@ -80,8 +87,8 @@ func parseMatch(data []byte, kind string) (*MatchQuery, error) {
 		return nil, err
 	}
 	for key, raw := range options {
-		if key == "operator" && m.Phrase {
-			return nil, fmt.Errorf("%w: match_phrase does not support operator", ErrInvalid)
+		if m.Phrase && (key == "operator" || key == "fuzziness") {
+			return nil, fmt.Errorf("%w: match_phrase does not support %s", ErrInvalid, key)
 		}
 		switch key {
 		case "query":
@@ -94,6 +101,10 @@ func parseMatch(data []byte, kind string) (*MatchQuery, error) {
 				return nil, fmt.Errorf("%w: match operator must be \"and\" or \"or\"", ErrInvalid)
 			}
 			m.And = operator == "and"
+		case "fuzziness":
+			if m.Fuzziness, err = parseFuzziness(raw); err != nil {
+				return nil, err
+			}
 		default:
 			return nil, fmt.Errorf("%w: unknown %s option %q", ErrInvalid, kind, key)
 		}
@@ -104,22 +115,36 @@ func parseMatch(data []byte, kind string) (*MatchQuery, error) {
 	return m, nil
 }
 
-func parseTerm(data []byte) (*TermQuery, error) {
-	name, body, err := singleKey(data, "term")
+func parseFuzziness(data []byte) (int, error) {
+	value, err := scalar(data, "fuzziness")
+	if err != nil {
+		return 0, err
+	}
+	switch value {
+	case "auto", "AUTO":
+		return autoFuzziness, nil
+	case 0.0, 1.0, 2.0:
+		return int(value.(float64)), nil
+	}
+	return 0, fmt.Errorf("%w: fuzziness must be 0, 1, 2 or \"auto\"", ErrInvalid)
+}
+
+func parseTerm(data []byte, kind string) (*TermQuery, error) {
+	name, body, err := singleKey(data, kind)
 	if err != nil {
 		return nil, err
 	}
 	if body[0] == '{' {
-		key, value, err := singleKey(body, "term")
+		key, value, err := singleKey(body, kind)
 		if err != nil {
 			return nil, err
 		}
 		if key != "value" {
-			return nil, fmt.Errorf("%w: unknown term option %q", ErrInvalid, key)
+			return nil, fmt.Errorf("%w: unknown %s option %q", ErrInvalid, kind, key)
 		}
 		body = value
 	}
-	value, err := scalar(body, "term")
+	value, err := scalar(body, kind)
 	return &TermQuery{Field: name, Value: value}, err
 }
 

@@ -182,6 +182,7 @@ func (sh *shard) buildMerge(job *mergeJob) error {
 			target.buildOrdinals(len(out.docs))
 		}
 	}
+	out.freeze(out.termLists())
 	job.merged = out
 	if len(out.docs) == 0 {
 		return nil

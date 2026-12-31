@@ -2,7 +2,7 @@
 
 A small single-node, Elasticsearch-style search engine written in Go with only the standard library. The inverted index, BM25 ranking and query execution are implemented from scratch.
 
-Search supports full-text ranking, exact phrases, highlighting, filters, sorting and aggregations. Writes go to a write-ahead log, indexes are flushed to immutable segment files that are merged in the background, and a crashed server recovers on restart. An index can be split into shards that are written and searched in parallel.
+Search supports full-text ranking, exact phrases, prefixes, typo tolerance, highlighting, filters, sorting and aggregations. Writes go to a write-ahead log, indexes are flushed to immutable segment files that are merged in the background, and a crashed server recovers on restart. An index can be split into shards that are written and searched in parallel.
 
 ![Search page with highlighted results, filters and scores](docs/search-page.png)
 
@@ -22,7 +22,7 @@ Open http://127.0.0.1:9200/ in a browser for the search page.
 
 ## Search page
 
-The server includes a small search page at `/`, embedded in the binary. It works with any index: it reads the mapping and offers full-text search with highlighting, filters with counts for keyword fields, ranges for number fields, sorting and paging. It also shows the request body it sends, which is a quick way to learn the query format. On an empty server it can load a sample catalog into an index named `demo`.
+The server includes a small search page at `/`, embedded in the binary. It works with any index: it reads the mapping and offers search as you type with typo tolerance and highlighting, filters with counts for keyword fields, ranges for number fields, sorting and paging. It also shows the request body it sends, which is a quick way to learn the query format. On an empty server it can load a sample catalog into an index named `demo`.
 
 ## API
 
@@ -32,7 +32,7 @@ The server includes a small search page at `/`, embedded in the binary. It works
 - `PUT /{index}/_doc/{id}`: add or replace a document
 - `GET /{index}/_doc/{id}`, `DELETE /{index}/_doc/{id}`
 - `POST /{index}/_bulk`: NDJSON, `index` actions only, one result per item
-- `POST /{index}/_search`: `match`, `match_phrase`, `term`, `range`, `bool`, with `from`, `size`, `sort`, `aggs` and `highlight`
+- `POST /{index}/_search`: `match`, `match_phrase`, `match_bool_prefix`, `term`, `prefix`, `range`, `bool`, with `from`, `size`, `sort`, `aggs` and `highlight`
 - `POST /{index}/_forcemerge`: merge everything into one segment and wait for it
 
 ## Examples for Windows cmd
@@ -78,6 +78,19 @@ curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"match\"
 
 ```bat
 curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"match_phrase\":{\"title\":\"running shoes\"}}}"
+```
+
+`fuzziness` lets `match` accept misspelled words. It is the number of allowed edits, `0` to `2`, or `auto`. An edit is one inserted, deleted, replaced or swapped letter:
+
+```bat
+curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"match\":{\"title\":{\"query\":\"runing sheos\",\"fuzziness\":\"auto\"}}}}"
+```
+
+`match_bool_prefix` is made for search as you type. It works like `match`, but the last word only has to be the start of a word. `prefix` does the same for a single value without analyzing it:
+
+```bat
+curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"match_bool_prefix\":{\"title\":\"red sho\"}}}"
+curl -s -X POST http://127.0.0.1:9200/products/_search -d "{\"query\":{\"prefix\":{\"brand\":\"Ini\"}}}"
 ```
 
 `highlight` returns the listed text fields with the matching words marked. The default tags are `<em>` and `</em>`:
@@ -171,6 +184,8 @@ Shards make loading and single heavy queries faster. When many clients already k
 - Fields missing from the mapping are rejected with 400. Arrays, booleans and nested objects are not supported; `null` is stored but not indexed.
 - BM25 uses `k1=1.2`, `b=0.75`. Length normalization applies to `text` only. Number `term` and `range` matches score 1.
 - A phrase is scored like a single word: its frequency is the number of times it occurs, and its IDF is the sum of the IDFs of its words. There is no `slop`.
+- `fuzziness: "auto"` allows no edits for words of 1 or 2 letters, one for 3 to 5 and two for longer ones. Each word uses the 50 closest terms of the index. A similar term scores lower the more edits it needs, and all of them share one IDF so that rare misspellings do not win. Words over 64 letters must match exactly, and a fuzzy `match` can have at most 64 words.
+- A prefix match always scores 1. Prefix and fuzzy lookups use a sorted term list in flushed segments. The part of the index that is not flushed yet has to be scanned: with 370,000 distinct words a fuzzy search took 1 to 10 ms on merged segments and up to 80 ms with a large unflushed part.
 - `highlight` returns the whole field, not fragments, and does not escape HTML in the text. Escape it before showing it on a page. Words from `must_not` are never marked.
 - `should` needs at least one match when there is no `must` or `filter`; otherwise it only adds score.
 - `terms` counts are exact and sorted by count, then key; documents outside the returned buckets are in `sum_other_doc_count`. `histogram` leaves out empty buckets. One response holds at most 10,000 buckets, nested up to 5 levels.
@@ -205,3 +220,4 @@ docker run --rm --memory 3g -v "%cd%:/src:ro" -w /src golang:1.26 go test -race 
 5. Sharding on one machine and parallel search (done)
 6. Phrase queries and highlighting (done)
 7. Search page (done)
+8. Prefix and fuzzy search (done)
