@@ -29,6 +29,11 @@ type object map[string]any
 func New(engine *search.Engine) http.Handler {
 	s := &server{engine: engine}
 	mux := http.NewServeMux()
+	mux.HandleFunc("GET /{$}", uiFile("index.html", "text/html"))
+	mux.HandleFunc("GET /_ui/app.js", uiFile("app.js", "text/javascript"))
+	mux.HandleFunc("GET /_ui/style.css", uiFile("style.css", "text/css"))
+	mux.HandleFunc("GET /_ui/sample.ndjson", uiFile("sample.ndjson", "application/x-ndjson"))
+	mux.HandleFunc("GET /_indexes", s.listIndexes)
 	mux.HandleFunc("PUT /{index}", s.createIndex)
 	mux.HandleFunc("POST /{index}/_doc", s.addDoc)
 	mux.HandleFunc("PUT /{index}/_doc/{id}", s.putDoc)
@@ -55,6 +60,21 @@ func New(engine *search.Engine) http.Handler {
 		writeJSON(w, http.StatusNotFound, errorBody(http.StatusNotFound, "route_not_found", "no such endpoint: "+r.URL.Path))
 	})
 	return mux
+}
+
+func (s *server) listIndexes(w http.ResponseWriter, r *http.Request) {
+	indexes := []object{}
+	for _, info := range s.engine.Indexes() {
+		properties := object{}
+		for name, typ := range info.Mapping {
+			properties[name] = object{"type": typ}
+		}
+		indexes = append(indexes, object{
+			"name": info.Name, "docs": info.Docs, "shards": info.Shards,
+			"mappings": object{"properties": properties},
+		})
+	}
+	writeJSON(w, http.StatusOK, object{"indexes": indexes})
 }
 
 func (s *server) createIndex(w http.ResponseWriter, r *http.Request) {

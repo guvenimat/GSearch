@@ -16,8 +16,15 @@ go run .
 
 The server listens on `127.0.0.1:9200`. Data is kept in `data` under the current directory. Use `-addr` and `-data` to change them, for example `go run . -addr 127.0.0.1:9300 -data C:\gsearch-data`. Keep the data directory out of synced folders such as OneDrive, which can lock files while the server is replacing them. There is no authentication, so do not expose it to a network.
 
+Open http://127.0.0.1:9200/ in a browser for the search page.
+
+## Search page
+
+The server includes a small search page at `/`, embedded in the binary. It works with any index: it reads the mapping and offers full-text search with highlighting, filters with counts for keyword fields, ranges for number fields, sorting and paging. It also shows the request body it sends, which is a quick way to learn the query format. On an empty server it can load a sample catalog into an index named `demo`.
+
 ## API
 
+- `GET /_indexes`: list the indexes with their mapping, shard count and number of documents
 - `PUT /{index}`: create an index with a mapping (`text`, `keyword`, `number`) and optionally `settings.shards` (1 to 64, default 1, fixed after creation)
 - `POST /{index}/_doc`: add a document with a generated ID
 - `PUT /{index}/_doc/{id}`: add or replace a document
@@ -195,3 +202,4 @@ docker run --rm --memory 3g -v "%cd%:/src:ro" -w /src golang:1.26 go test -race 
 4. Doc values and aggregations (done)
 5. Sharding on one machine and parallel search (done)
 6. Phrase queries and highlighting (done)
+7. Search page (done)

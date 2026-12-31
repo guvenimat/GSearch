@@ -1,0 +1,56 @@
+{"index":{"_id":"1"}}
+{"title": "Red running shoes", "description": "Light running shoes with a cushioned sole for road training.", "category": "Footwear", "brand": "Acme", "price": 65}
+{"index":{"_id":"2"}}
+{"title": "Blue trail running shoes", "description": "Grippy running shoes for mud, rock and wet forest paths.", "category": "Footwear", "brand": "Initech", "price": 95}
+{"index":{"_id":"3"}}
+{"title": "Leather hiking boots", "description": "Waterproof boots with ankle support for long mountain walks.", "category": "Footwear", "brand": "Globex", "price": 140}
+{"index":{"_id":"4"}}
+{"title": "Canvas sneakers", "description": "Simple everyday shoes with a rubber sole.", "category": "Footwear", "brand": "Acme", "price": 40}
+{"index":{"_id":"5"}}
+{"title": "Winter snow boots", "description": "Warm lined boots that keep feet dry in deep snow.", "category": "Footwear", "brand": "Umbra", "price": 120}
+{"index":{"_id":"6"}}
+{"title": "Climbing shoes", "description": "Tight shoes with sticky rubber for indoor walls and rock.", "category": "Footwear", "brand": "Initech", "price": 110}
+{"index":{"_id":"7"}}
+{"title": "Red rain jacket", "description": "Packable waterproof jacket with taped seams and a hood.", "category": "Clothing", "brand": "Globex", "price": 90}
+{"index":{"_id":"8"}}
+{"title": "Down winter jacket", "description": "Warm jacket filled with recycled down for cold and dry days.", "category": "Clothing", "brand": "Umbra", "price": 210}
+{"index":{"_id":"9"}}
+{"title": "Blue running jacket", "description": "Wind resistant jacket with reflective stripes for night runs.", "category": "Clothing", "brand": "Acme", "price": 75}
+{"index":{"_id":"10"}}
+{"title": "Merino wool base layer", "description": "Soft wool shirt that stays warm when wet.", "category": "Clothing", "brand": "Umbra", "price": 60}
+{"index":{"_id":"11"}}
+{"title": "Red wool hat", "description": "Knitted hat made of thick wool.", "category": "Clothing", "brand": "Globex", "price": 20}
+{"index":{"_id":"12"}}
+{"title": "Running socks", "description": "Thin socks with a padded heel. Three pairs.", "category": "Clothing", "brand": "Acme", "price": 15}
+{"index":{"_id":"13"}}
+{"title": "Hiking trousers", "description": "Stretch trousers with zip pockets that dry quickly.", "category": "Clothing", "brand": "Initech", "price": 70}
+{"index":{"_id":"14"}}
+{"title": "Two person tent", "description": "Light tent with two doors for summer hiking trips.", "category": "Camping", "brand": "Globex", "price": 230}
+{"index":{"_id":"15"}}
+{"title": "Family tent", "description": "Large tent with a living area for four people.", "category": "Camping", "brand": "Globex", "price": 420}
+{"index":{"_id":"16"}}
+{"title": "Winter sleeping bag", "description": "Down sleeping bag rated for nights below zero.", "category": "Camping", "brand": "Umbra", "price": 260}
+{"index":{"_id":"17"}}
+{"title": "Summer sleeping bag", "description": "Compact sleeping bag for warm nights.", "category": "Camping", "brand": "Acme", "price": 55}
+{"index":{"_id":"18"}}
+{"title": "Inflatable sleeping mat", "description": "Insulated mat that packs down to the size of a bottle.", "category": "Camping", "brand": "Initech", "price": 85}
+{"index":{"_id":"19"}}
+{"title": "Gas camping stove", "description": "Small stove that boils a litre of water in four minutes.", "category": "Camping", "brand": "Initech", "price": 45}
+{"index":{"_id":"20"}}
+{"title": "Steel cooking set", "description": "Two pots, a pan and a lid that fit into each other.", "category": "Camping", "brand": "Acme", "price": 50}
+{"index":{"_id":"21"}}
+{"title": "Head torch", "description": "Rechargeable head torch with a red light mode for night walks.", "category": "Gear", "brand": "Initech", "price": 35}
+{"index":{"_id":"22"}}
+{"title": "Day backpack", "description": "Light backpack with a rain cover for a day in the mountains.", "category": "Gear", "brand": "Acme", "price": 60}
+{"index":{"_id":"23"}}
+{"title": "Trekking backpack", "description": "Large backpack with an adjustable frame for long trips.", "category": "Gear", "brand": "Globex", "price": 180}
+{"index":{"_id":"24"}}
+{"title": "Trekking poles", "description": "Folding aluminium poles with cork grips.", "category": "Gear", "brand": "Umbra", "price": 70}
+{"index":{"_id":"25"}}
+{"title": "Steel water bottle", "description": "Insulated bottle that keeps water cold for a day.", "category": "Gear", "brand": "Acme", "price": 25}
+{"index":{"_id":"26"}}
+{"title": "Water filter", "description": "Pocket filter that makes stream water safe to drink.", "category": "Gear", "brand": "Initech", "price": 40}
+{"index":{"_id":"27"}}
+{"title": "First aid kit", "description": "Waterproof pouch with bandages, tape and a foil blanket.", "category": "Gear", "brand": "Umbra", "price": 30}
+{"index":{"_id":"28"}}
+{"title": "Climbing rope", "description": "Dynamic rope, 60 metres, with a dry treatment.", "category": "Gear", "brand": "Initech", "price": 150}
