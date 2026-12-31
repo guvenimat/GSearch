@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/guvenimat/gsearch/internal/httpapi"
-	"github.com/guvenimat/gsearch/internal/search"
+	"github.com/guvenimat/GSearch/internal/httpapi"
+	"github.com/guvenimat/GSearch/internal/search"
 )
 
 func main() {
@@ -31,7 +31,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	log.Printf("gsearch listening on http://%s", listener.Addr())
+	log.Printf("GSearch listening on http://%s", listener.Addr())
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(listener) }()
 

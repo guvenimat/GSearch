@@ -1,4 +1,4 @@
-# gsearch
+# GSearch
 
 A small single-node, Elasticsearch-style search engine written in Go with only the standard library. The inverted index, BM25 ranking and query execution are implemented from scratch.
 
@@ -9,8 +9,8 @@ Current state: stage 1, an in-memory index behind an HTTP API. **Data is lost wh
 Requires Go 1.26 or newer.
 
 ```bat
-git clone https://github.com/guvenimat/gsearch.git
-cd gsearch
+git clone https://github.com/guvenimat/GSearch.git
+cd GSearch
 go run .
 ```
 

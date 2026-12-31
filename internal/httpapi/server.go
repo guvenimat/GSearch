@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"time"
 
-	"github.com/guvenimat/gsearch/internal/search"
+	"github.com/guvenimat/GSearch/internal/search"
 )
 
 const (

@@ -1,3 +1,3 @@
-module github.com/guvenimat/gsearch
+module github.com/guvenimat/GSearch
 
 go 1.26.5
